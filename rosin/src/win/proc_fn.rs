@@ -2,11 +2,13 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ptr::NonNull;
 
+use crate::kurbo::Point;
+use crate::pointer::{PointerButton, PointerButtons, PointerEvent};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, HCURSOR, HTCLIENT, KillTimer, MINMAXINFO, PostQuitMessage, SetCursor, WM_DESTROY, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_NCCREATE, WM_PAINT,
-    WM_SETCURSOR, WM_TIMER, WM_SIZE,
+    DefWindowProcW, HCURSOR, HTCLIENT, KillTimer, MINMAXINFO, PostQuitMessage, SetCursor, WM_DESTROY, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCREATE, WM_PAINT, WM_SETCURSOR, WM_SIZE, WM_TIMER,
 };
 use windows::core::{PCWSTR, w};
 
@@ -84,7 +86,39 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w_param: WPARAM,
         }
         // TODO: bottom/right edges flicker during resize
         WM_SIZE => {
-            let _ = unsafe {InvalidateRect(Some(hwnd), None, false)};
+            let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+            OK
+        }
+        WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP => {
+            let x = (l_param.0 & 0xFFFF) as i16;
+            let y = ((l_param.0 >> 16) & 0xFFFF) as i16;
+
+            let (kind, button, count) = match msg {
+                WM_LBUTTONDOWN => (super::viewport::PointerKind::Down, PointerButton::Primary, 1),
+                WM_LBUTTONUP => (super::viewport::PointerKind::Up, PointerButton::Primary, 0),
+                WM_MOUSEMOVE | _ => (super::viewport::PointerKind::Move, PointerButton::None, 0),
+            };
+
+            let event = PointerEvent {
+                viewport_pos: Point::new(x as f64, y as f64),
+                button,
+                count: count as u8,
+                buttons: PointerButtons::from((w_param.0 & 1) as u8),
+                ..Default::default()
+            };
+
+            if let Some(mut ptr) = view_state {
+                let vs = unsafe { ptr.as_mut() };
+                let handle = vs.handle.clone();
+                if let Some(handle) = handle {
+                    if vs.viewport.input_event(kind, &event, &handle) {
+                        unsafe {
+                            let _ = InvalidateRect(Some(hwnd), None, false);
+                        }
+                    }
+                }
+            }
+
             OK
         }
         WM_GETMINMAXINFO => {

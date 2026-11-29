@@ -3,11 +3,9 @@ use std::rc::Rc;
 use std::{any::Any, collections::VecDeque, sync::Mutex};
 
 use rosin_core::vello;
-use windows::Win32::Foundation::RECT;
 use windows::Win32::Foundation::{HINSTANCE, HWND};
-use windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U;
 use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, GetDesktopWindow, GetWindowRect, GetWindowThreadProcessId, SW_NORMAL, ShowWindowAsync};
+use windows::Win32::UI::WindowsAndMessaging::{GetDesktopWindow, GetWindowRect, GetWindowThreadProcessId, SW_NORMAL, ShowWindowAsync};
 use windows::core::Error;
 
 use crate::win::viewport::{ViewportContainer, ViewportTrait};

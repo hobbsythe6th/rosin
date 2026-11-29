@@ -82,8 +82,6 @@ impl<S: Sync + 'static> AppLauncher<S> {
             on_adapter_init(&adapter);
         }
 
-        println!("GPU: {}", adapter.get_info().name);
-
         let (device, queue) = match adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("RosinDevice"),
