@@ -3,10 +3,10 @@ use std::collections::HashMap;
 use std::ptr::NonNull;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, PAINTSTRUCT};
+use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, HCURSOR, HTCLIENT, KillTimer, MINMAXINFO, PostQuitMessage, SetCursor, WM_DESTROY, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_NCCREATE, WM_PAINT,
-    WM_SETCURSOR, WM_TIMER,
+    WM_SETCURSOR, WM_TIMER, WM_SIZE,
 };
 use windows::core::{PCWSTR, w};
 
@@ -82,35 +82,10 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w_param: WPARAM,
 
             OK
         }
-        #[cfg(false)]
+        // TODO: bottom/right edges flicker during resize
         WM_SIZE => {
-            let Some(view_state) = view_state else {
-                return unsafe {
-                    // SAFETY: parameters are given as is => they are all valid
-                    DefWindowProcW(hwnd, msg, w_param, l_param)
-                };
-            };
-
-            let resize = match w_param.0.max(10) as u32 {
-                windows::Win32::UI::WindowsAndMessaging::SIZE_RESTORED => Resize::Restore(0, 0),
-                windows::Win32::UI::WindowsAndMessaging::SIZE_MINIMIZED => Resize::Maximize,
-                windows::Win32::UI::WindowsAndMessaging::SIZE_MAXIMIZED => Resize::Maximize,
-                windows::Win32::UI::WindowsAndMessaging::SIZE_MAXHIDE => Resize::MaxHide,
-                windows::Win32::UI::WindowsAndMessaging::SIZE_MAXSHOW => Resize::MaxShow(0, 0),
-                _ => unreachable!("`w_param` should only have a value in `0..5`."),
-            };
-
-            println!("{resize:?}");
-
-            unsafe {
-                // SAFETY:
-                //  - hwnd is a valid handle
-                //  - view_state is initialized as a valid ViewState
-                match self::resize(hwnd, resize, view_state) {
-                    Ok(()) => OK,
-                    Err(_) => LRESULT(-1),
-                }
-            }
+            let _ = unsafe {InvalidateRect(Some(hwnd), None, false)};
+            OK
         }
         WM_GETMINMAXINFO => {
             let Some(view_state) = view_state else {
@@ -180,68 +155,3 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w_param: WPARAM,
         },
     }
 }
-
-/*
-
-/// Helper enum for resizing a window
-#[repr(u32)]
-#[derive(Debug)]
-enum Resize {
-    /// This window is restored
-    Restore(usize, usize) = windows::Win32::UI::WindowsAndMessaging::SIZE_RESTORED,
-
-    /// This window is minimized
-    Minimize = windows::Win32::UI::WindowsAndMessaging::SIZE_MINIMIZED,
-
-    /// This window is maximized
-    Maximize = windows::Win32::UI::WindowsAndMessaging::SIZE_MAXIMIZED,
-
-    /// Hide due to another window maximizing
-    MaxHide = windows::Win32::UI::WindowsAndMessaging::SIZE_MAXHIDE,
-
-    /// Show due to another window being restored/minimized
-    MaxShow(usize, usize) = windows::Win32::UI::WindowsAndMessaging::SIZE_MAXSHOW,
-}
-
-/// Ment to run when a window is resized (aka on a WM_SIZE message or simmilar)
-///
-/// SAFETY:
-///  - `hwnd` must be a valid handle
-///  - `state` must point to the memory addres of the `hwnd`s state
-///  - `state` must be initialized
-#[allow(unsafe_op_in_unsafe_fn)]
-unsafe fn resize(hwnd: HWND, _resize: Resize, state: NonNull<ViewState>) -> Result<(), windows::core::Error> {
-    debug_assert!(!hwnd.is_invalid(), "`hwnd` at this point should be a valid window handle");
-
-    use windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U;
-    use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
-
-    // SAFETY: state is a valid ViewState
-    if let Some(render_target) = unsafe { &state.as_ref().render_target } {
-        let mut rc = Default::default();
-        // SAFETY:
-        //  - hwnd is a valid handle
-        //  - hwnd is a valid handle
-        GetClientRect(hwnd, &raw mut rc)?;
-
-        let size = D2D_SIZE_U {
-            width: rc.right as u32,
-            height: rc.bottom as u32,
-        };
-
-        unsafe {
-            // SAFETY: &raw const size is a valid pointer to a D2D_SIZE_U
-            render_target.Resize(&raw const size)?;
-            // calculate_layout(render_target);
-        }
-
-        // SAFETY:
-        //  - hwnd is a valid window handle
-        //  - all other inputs are valid
-        InvalidateRect(Some(hwnd), None, false).ok()?;
-    }
-
-    Ok(())
-}
-
-*/

@@ -63,6 +63,11 @@ impl<S: Sync + 'static> ViewportTrait for ViewportContainer<S> {
             }
         };
 
+        if crate::kurbo::Size::new(size.0 as f64, size.1 as f64) != self.viewport.get_size() {
+            self.viewport.set_size(crate::kurbo::Size::new(size.0 as f64, size.1 as f64));
+            self.needs_config = true;
+        }
+
         let Some(surface) = self.surface.as_ref() else { return };
 
         if self.needs_config {
