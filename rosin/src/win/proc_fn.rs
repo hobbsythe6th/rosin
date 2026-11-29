@@ -161,7 +161,6 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w_param: WPARAM,
             OK
         }
         WM_MOUSEWHEEL => {
-            println!("wheeeeelin");
             let x = (l_param.0 & 0xFFFF) as i16 as i32;
             let y = ((l_param.0 >> 16) & 0xFFFF) as i16 as i32;
             let mut point = windows::Win32::Foundation::POINT {x, y};
