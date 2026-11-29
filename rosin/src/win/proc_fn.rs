@@ -2,13 +2,14 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ptr::NonNull;
 
-use crate::kurbo::Point;
+use crate::kurbo::{Point, Vec2};
 use crate::pointer::{PointerButton, PointerButtons, PointerEvent};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
+use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT, ScreenToClient};
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, HCURSOR, HTCLIENT, KillTimer, MINMAXINFO, PostQuitMessage, SetCursor, WM_DESTROY, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCREATE, WM_PAINT, WM_SETCURSOR, WM_SIZE, WM_TIMER,
+    DefWindowProcW, HCURSOR, HTCLIENT, KillTimer, MINMAXINFO, PostQuitMessage, SetCursor, WM_DESTROY, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_TIMER,
 };
 use windows::core::{PCWSTR, w};
 
@@ -31,8 +32,6 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w_param: WPARAM,
         WM_NCCREATE => {
             return unsafe {
                 use windows::Win32::UI::WindowsAndMessaging::{CREATESTRUCTW, GWLP_USERDATA, SetWindowLongPtrW};
-                #[cfg(debug_assertions)]
-                println!("Creating window `{hwnd:?}`");
 
                 // Guaranteed to get a CREATESTRUCT
                 let create_struct = (l_param.0 as *const CREATESTRUCTW).as_ref().unwrap_unchecked();
@@ -89,21 +88,47 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w_param: WPARAM,
             let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
             OK
         }
-        WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP => {
+        WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP => {
             let x = (l_param.0 & 0xFFFF) as i16;
             let y = ((l_param.0 >> 16) & 0xFFFF) as i16;
 
             let (kind, button, count) = match msg {
                 WM_LBUTTONDOWN => (super::viewport::PointerKind::Down, PointerButton::Primary, 1),
+                WM_RBUTTONDOWN => (super::viewport::PointerKind::Down, PointerButton::Secondary, 1),
+                WM_MBUTTONDOWN => (super::viewport::PointerKind::Down, PointerButton::Auxiliary, 1),
                 WM_LBUTTONUP => (super::viewport::PointerKind::Up, PointerButton::Primary, 0),
-                WM_MOUSEMOVE | _ => (super::viewport::PointerKind::Move, PointerButton::None, 0),
+                WM_RBUTTONUP => (super::viewport::PointerKind::Up, PointerButton::Secondary, 0),
+                WM_MBUTTONUP => (super::viewport::PointerKind::Up, PointerButton::Auxiliary, 0),
+                WM_MOUSEMOVE | _ => {
+                    unsafe {
+                        let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT {
+                            cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: hwnd,
+                            dwHoverTime: 0,
+                        });
+                    };
+                    (super::viewport::PointerKind::Move, PointerButton::None, 0)
+                }
             };
+
+            if kind == super::viewport::PointerKind::Down {
+                unsafe {
+                    let _ = SetCapture(hwnd);
+                }
+            } else if kind == super::viewport::PointerKind::Up {
+                unsafe {
+                    if w_param.0 & 0x13 == 0 {
+                        let _ = ReleaseCapture();
+                    }
+                }
+            }
 
             let event = PointerEvent {
                 viewport_pos: Point::new(x as f64, y as f64),
                 button,
                 count: count as u8,
-                buttons: PointerButtons::from((w_param.0 & 1) as u8),
+                buttons: PointerButtons::from(((w_param.0 & 0x3) | ((w_param.0 & 0x10) >> 2)) as u8),
                 ..Default::default()
             };
 
@@ -119,6 +144,45 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w_param: WPARAM,
                 }
             }
 
+            OK
+        }
+        WM_MOUSELEAVE => {
+            if let Some(mut ptr) = view_state {
+                let vs = unsafe { ptr.as_mut() };
+                let handle = vs.handle.clone();
+                if let Some(handle) = handle {
+                    if vs.viewport.input_event(super::viewport::PointerKind::Leave, &PointerEvent::default(), &handle) {
+                        unsafe {
+                            let _ = InvalidateRect(Some(hwnd), None, false);
+                        }
+                    }
+                }
+            }
+            OK
+        }
+        WM_MOUSEWHEEL => {
+            println!("wheeeeelin");
+            let x = (l_param.0 & 0xFFFF) as i16 as i32;
+            let y = ((l_param.0 >> 16) & 0xFFFF) as i16 as i32;
+            let mut point = windows::Win32::Foundation::POINT {x, y};
+            unsafe {let _ = ScreenToClient(hwnd, &mut point);}
+            let delta = (w_param.0 >> 16) as i16;
+            let event = PointerEvent {
+                viewport_pos: Point::new(point.x as f64, point.y as f64),
+                wheel_delta: Vec2::new(0.0, -(delta as f64 / 120.0) * 32.0),
+                ..Default::default()
+            };
+            if let Some(mut ptr) = view_state {
+                let vs = unsafe { ptr.as_mut() };
+                let handle = vs.handle.clone();
+                if let Some(handle) = handle {
+                    if vs.viewport.input_event(super::viewport::PointerKind::Wheel, &event, &handle) {
+                        unsafe {
+                            let _ = InvalidateRect(Some(hwnd), None, false);
+                        }
+                    }
+                }
+            }
             OK
         }
         WM_GETMINMAXINFO => {

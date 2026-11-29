@@ -385,8 +385,6 @@ impl RosinView {
             window_style
         };
 
-        println!("State Pointer Adress: {view_state:p}");
-
         // I tried looking for another safe
         // or at least safer api for creating a window,
         // but for now this should hopefully do.
