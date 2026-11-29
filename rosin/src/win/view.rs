@@ -358,7 +358,7 @@ impl RosinView {
         };
 
         let container = ViewportContainer::new(desc, app_state, translation_map.clone(), gpu_ctx.clone(), vello_renderer.clone());
-        let view_state = Box::new(ViewState::new(desc.min_size, desc.max_size, Box::new(container))?);
+        let view_state = Box::new(ViewState::new(desc.min_size, desc.max_size, Box::new(container)));
 
         #[cfg(false)]
         let menu = desc.menu.as_ref().map(|desc| menu(desc, translation_map)).transpose()?;
@@ -486,52 +486,24 @@ pub(crate) struct ViewStateSizeBounds {
     pub max: ViewStateSize,
 }
 
-use windows::Win32::Graphics::Direct2D::{D2D1_FACTORY_TYPE_MULTI_THREADED, D2D1CreateFactory, ID2D1Factory8, ID2D1HwndRenderTarget};
-
-#[repr(C)]
 pub(crate) struct ViewState {
-    pub factory: ID2D1Factory8,
-    pub render_target: Option<ID2D1HwndRenderTarget>,
     pub size_bounds: ViewStateSizeBounds,
     pub viewport: Box<dyn ViewportTrait>,
     pub handle: Option<WindowHandle>,
 }
 
 impl ViewState {
-    fn new(min_size: Option<Size>, max_size: Option<Size>, viewport: Box<dyn ViewportTrait>) -> Result<Self, Error> {
-        let factory = unsafe {
-            // SAFETY: all inputs are valid
-            D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, None)?
-        };
-
+    fn new(min_size: Option<Size>, max_size: Option<Size>, viewport: Box<dyn ViewportTrait>) -> Self {
         let size_bounds = ViewStateSizeBounds {
             min: min_size.map(ViewStateSize::from_size).unwrap_or_else(ViewStateSize::default_min),
             max: max_size.map(ViewStateSize::from_size).unwrap_or_else(ViewStateSize::default_max),
         };
 
-        Ok(ViewState {
-            factory,
-            render_target: None,
+        ViewState {
             size_bounds,
             viewport,
             handle: None,
-        })
-    }
-
-    /// Releases all the state
-    pub fn release(&mut self) {
-        self.release_graphics();
-    }
-
-    /// Releases the graphics API
-    pub fn release_graphics(&mut self) {
-        self.render_target = None;
-    }
-}
-
-impl Drop for ViewState {
-    fn drop(&mut self) {
-        self.release()
+        }
     }
 }
 
