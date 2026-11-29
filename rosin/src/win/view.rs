@@ -520,56 +520,9 @@ impl ViewState {
         })
     }
 
-    /// Initalizes all the state
-    ///
-    /// SAFETY: `hwnd` must be a valid handle
-    #[cfg(false)]
-    #[allow(unsafe_op_in_unsafe_fn)]
-    pub unsafe fn init(&mut self, hwnd: HWND) -> Result<(), Error> {
-        debug_assert!(!hwnd.is_invalid(), "`hwnd` at this point should be a valid window handle");
-        self.init_graphics(hwnd)?;
-
-        Ok(())
-    }
-
     /// Releases all the state
     pub fn release(&mut self) {
         self.release_graphics();
-    }
-
-    /// Initializes the graphics API
-    ///
-    /// SAFETY: `hwnd` must be a valid handle
-    pub unsafe fn init_graphics(&mut self, hwnd: HWND) -> Result<(), Error> {
-        if self.render_target.is_none() {
-            debug_assert!(!hwnd.is_invalid(), "`hwnd` at this point should be a valid window handle");
-
-            let rect = unsafe {
-                let mut rect = RECT::default();
-                // SAFETY:
-                //  - hwnd is a valid handle
-                //  - &raw mut rect is pointing to a valid memory addres
-                GetClientRect(hwnd, &raw mut rect)?;
-                rect
-            };
-
-            let render_target_properties = Default::default();
-            let hwnd_render_target_properties = windows::Win32::Graphics::Direct2D::D2D1_HWND_RENDER_TARGET_PROPERTIES {
-                hwnd,
-                pixelSize: size_of_rect(rect),
-                presentOptions: Default::default(),
-            };
-
-            let render_target = unsafe {
-                // SAFETY: All these poitners point to valid values
-                self.factory
-                    .CreateHwndRenderTarget(&raw const render_target_properties, &raw const hwnd_render_target_properties)?
-            };
-
-            let _ = self.render_target.insert(render_target);
-        }
-
-        Ok(())
     }
 
     /// Releases the graphics API
@@ -581,13 +534,6 @@ impl ViewState {
 impl Drop for ViewState {
     fn drop(&mut self) {
         self.release()
-    }
-}
-
-fn size_of_rect(rect: RECT) -> D2D_SIZE_U {
-    D2D_SIZE_U {
-        width: (rect.right - rect.left) as u32,
-        height: i32::abs(rect.top - rect.bottom) as u32,
     }
 }
 
