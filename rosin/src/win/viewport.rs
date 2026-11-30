@@ -28,6 +28,7 @@ pub(crate) trait ViewportTrait {
     fn init_viewport(&mut self, handle: &WindowHandle);
     fn render(&mut self, handle: &WindowHandle);
     fn input_event(&mut self, kind: PointerKind, event: &PointerEvent, handle: &WindowHandle) -> bool;
+    fn timer_event(&mut self, node: NodeId, handle: &WindowHandle) -> bool;
     /*
     fn create_window(&mut self, mtm: MainThreadMarker, view: &RosinView, desc: Box<dyn Any + Send + Sync>);
     fn dispatch_and_redraw(&mut self, view: &RosinView);
@@ -39,7 +40,6 @@ pub(crate) trait ViewportTrait {
     fn command_event(&mut self, view: &RosinView, node: Option<NodeId>, command: CommandId);
     fn keyboard_event(&mut self, ns_event: &NSEvent, view: &RosinView);
     fn file_dialog_event(&mut self, view: &RosinView, node: NodeId, response: FileDialogResponse);
-    fn timer_event(&mut self, node: NodeId, view: &RosinView);
     fn change_event(&mut self, node: NodeId);
     fn translation_map(&self) -> TranslationMap;
     fn build_accesskit_update(&mut self) -> Result<TreeUpdate, AccessKitUpdateError>;
@@ -207,6 +207,14 @@ impl<S: Sync + 'static> ViewportTrait for ViewportContainer<S> {
             PointerKind::Leave => self.viewport.queue_pointer_leave_event(),
             PointerKind::Up => self.viewport.queue_pointer_up_event(event),
         };
+
+        self.viewport.dispatch_event_queue(&mut self.app_state.borrow_mut(), handle);
+
+        return !self.viewport.is_idle();
+    }
+
+    fn timer_event(&mut self, node: NodeId, handle: &WindowHandle) -> bool {
+        self.viewport.queue_timer_event(node);
 
         self.viewport.dispatch_event_queue(&mut self.app_state.borrow_mut(), handle);
 

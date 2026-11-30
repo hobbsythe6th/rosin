@@ -9,7 +9,9 @@ use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTS
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, HCURSOR, HTCLIENT, KillTimer, MINMAXINFO, PostQuitMessage, SetCursor, WM_DESTROY, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_TIMER,
+    DefWindowProcW, HCURSOR, HTCLIENT, KillTimer, MINMAXINFO, PostQuitMessage, SetCursor, WM_DESTROY, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE,
+    WM_TIMER,
 };
 use windows::core::{PCWSTR, w};
 
@@ -163,8 +165,10 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w_param: WPARAM,
         WM_MOUSEWHEEL => {
             let x = (l_param.0 & 0xFFFF) as i16 as i32;
             let y = ((l_param.0 >> 16) & 0xFFFF) as i16 as i32;
-            let mut point = windows::Win32::Foundation::POINT {x, y};
-            unsafe {let _ = ScreenToClient(hwnd, &mut point);}
+            let mut point = windows::Win32::Foundation::POINT { x, y };
+            unsafe {
+                let _ = ScreenToClient(hwnd, &mut point);
+            }
             let delta = (w_param.0 >> 16) as i16;
             let event = PointerEvent {
                 viewport_pos: Point::new(point.x as f64, point.y as f64),
@@ -233,9 +237,17 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w_param: WPARAM,
             let _ = KillTimer(Some(hwnd), w_param.0);
             let node = TIMERS.with(|cell| cell.borrow_mut().remove(&w_param.0));
             if let Some(nodeid) = node {
-                println!("todo: return an On::Timer to the node id {nodeid:?}")
+                if let Some(mut ptr) = view_state {
+                    let vs = ptr.as_mut();
+                    let handle = vs.handle.clone();
+                    if let Some(handle) = handle {
+                        if vs.viewport.timer_event(nodeid, &handle) {
+                            let _ = InvalidateRect(Some(hwnd), None, false);
+                        }
+                    }
+                }
             }
-            return OK;
+            OK
         },
         WM_DESTROY => {
             unsafe {
