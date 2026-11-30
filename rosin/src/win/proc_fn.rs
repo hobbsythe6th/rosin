@@ -9,7 +9,7 @@ use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTS
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, HCURSOR, HTCLIENT, KillTimer, MINMAXINFO, PostQuitMessage, SetCursor, WM_DESTROY, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_LBUTTONDOWN,
+    DefWindowProcW, HCURSOR, HTCLIENT, KillTimer, MINMAXINFO, PostQuitMessage, SetCursor, WM_APP, WM_DESTROY, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE,
     WM_TIMER,
 };
@@ -20,6 +20,7 @@ use crate::platform::view::get_view_state;
 
 /// The main class of all windows on windows_os in rosin
 pub(crate) const ROSIN_CLASS: PCWSTR = w!("RosinGUI Windows Class");
+pub(crate) const WM_ROSIN_COMMAND: u32 = WM_APP + 1;
 const OK: LRESULT = LRESULT(0);
 
 thread_local! {
@@ -88,6 +89,23 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w_param: WPARAM,
         // TODO: bottom/right edges flicker during resize
         WM_SIZE => {
             let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+            OK
+        }
+        WM_ROSIN_COMMAND => {
+            let payload = unsafe { Box::from_raw(l_param.0 as *mut (Option<NodeId>, crate::prelude::CommandId)) };
+            let (node, command) = *payload;
+
+            if let Some(mut ptr) = view_state {
+                let vs = unsafe { ptr.as_mut() };
+                let handle = vs.handle.clone();
+                if let Some(handle) = handle {
+                    if vs.viewport.command_event(node, command, &handle) {
+                        unsafe {
+                            let _ = InvalidateRect(Some(hwnd), None, false);
+                        }
+                    }
+                }
+            }
             OK
         }
         WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP => {

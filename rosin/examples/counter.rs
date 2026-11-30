@@ -17,12 +17,20 @@ impl Default for State {
 }
 
 fn main_view(state: &State, ui: &mut Ui<State, WindowHandle>) {
-    ui.node().id(id!()).style_sheet(&state.style).classes("root").children(|ui| {
-        label(ui, id!(), *state.count).classes("number");
-        button(ui, id!(), "Count", |s, _| {
-            *s.count.write() += 1;
+    ui.node()
+        .id(id!())
+        .style_sheet(&state.style)
+        .classes("root")
+        //#[cfg(debug_assertions)]
+        //.event(On::Command, move |s, _| {*s.count.write() += 100})
+        .children(|ui| {
+            label(ui, id!(), *state.count).classes("number");
+            button(ui, id!(), "Count", |s, ctx| {
+                *s.count.write() += 1;
+                #[cfg(debug_assertions)]
+                ctx.platform().send_command(None, CommandId(1));
+            });
         });
-    });
 }
 
 #[rustfmt::skip]

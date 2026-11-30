@@ -1,7 +1,10 @@
 use std::{any::Any, num::NonZeroIsize, sync::Arc, time::Duration};
 
 use raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawWindowHandle, Win32WindowHandle, WindowHandle as RWHWindowHandle};
-use windows::Win32::{System::LibraryLoader::GetModuleHandleW, UI::Shell::Common::COMDLG_FILTERSPEC};
+use windows::Win32::{
+    System::LibraryLoader::GetModuleHandleW,
+    UI::{Shell::Common::COMDLG_FILTERSPEC, WindowsAndMessaging::PostMessageW},
+};
 
 use crate::{
     kurbo::{Point, Size},
@@ -142,7 +145,7 @@ impl WindowHandle {
 
     pub fn request_close(&self) {
         use windows::Win32::Foundation::{LPARAM, WPARAM};
-        use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+        use windows::Win32::UI::WindowsAndMessaging::WM_CLOSE;
 
         self.view.queue_on_thread(move |view| unsafe {
             let res = PostMessageW(Some(view.hwnd()), WM_CLOSE, WPARAM(0), LPARAM(0));
@@ -712,7 +715,23 @@ impl WindowHandle {
         });
     }
 
-    pub fn send_command(&self, _node: Option<NodeId>, _command: CommandId) {}
+    pub fn send_command(&self, node: Option<NodeId>, command: CommandId) {
+        let payload = Box::new((node, command));
+        let ptr = Box::into_raw(payload) as isize;
+        unsafe {
+            self.view.try_on_trust(move |view| {
+                let res = PostMessageW(
+                    Some(view.hwnd()),
+                    crate::win::proc_fn::WM_ROSIN_COMMAND,
+                    windows::Win32::Foundation::WPARAM(0),
+                    windows::Win32::Foundation::LPARAM(ptr),
+                );
+                if res.is_err() {
+                    drop(Box::from_raw(ptr as *mut (Option<NodeId>, CommandId)));
+                }
+            });
+        }
+    }
 
     pub fn timer(&self, node: Option<NodeId>, delay: Duration) {
         use windows::Win32::UI::WindowsAndMessaging::SetTimer;

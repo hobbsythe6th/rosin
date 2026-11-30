@@ -29,6 +29,7 @@ pub(crate) trait ViewportTrait {
     fn render(&mut self, handle: &WindowHandle);
     fn input_event(&mut self, kind: PointerKind, event: &PointerEvent, handle: &WindowHandle) -> bool;
     fn timer_event(&mut self, node: NodeId, handle: &WindowHandle) -> bool;
+    fn command_event(&mut self, node: Option<NodeId>, command: CommandId, handle: &WindowHandle) -> bool;
     /*
     fn create_window(&mut self, mtm: MainThreadMarker, view: &RosinView, desc: Box<dyn Any + Send + Sync>);
     fn dispatch_and_redraw(&mut self, view: &RosinView);
@@ -37,7 +38,6 @@ pub(crate) trait ViewportTrait {
     fn reload_assets(&mut self, view: &RosinView);
     fn close(&mut self, view: &RosinView) -> bool;
     fn window_event(&mut self, kind: WindowEvent, view: &RosinView);
-    fn command_event(&mut self, view: &RosinView, node: Option<NodeId>, command: CommandId);
     fn keyboard_event(&mut self, ns_event: &NSEvent, view: &RosinView);
     fn file_dialog_event(&mut self, view: &RosinView, node: NodeId, response: FileDialogResponse);
     fn change_event(&mut self, node: NodeId);
@@ -215,6 +215,14 @@ impl<S: Sync + 'static> ViewportTrait for ViewportContainer<S> {
 
     fn timer_event(&mut self, node: NodeId, handle: &WindowHandle) -> bool {
         self.viewport.queue_timer_event(node);
+
+        self.viewport.dispatch_event_queue(&mut self.app_state.borrow_mut(), handle);
+
+        return !self.viewport.is_idle();
+    }
+
+    fn command_event(&mut self, node: Option<NodeId>, command: CommandId, handle: &WindowHandle) -> bool {
+        self.viewport.queue_command_event(node, command);
 
         self.viewport.dispatch_event_queue(&mut self.app_state.borrow_mut(), handle);
 
