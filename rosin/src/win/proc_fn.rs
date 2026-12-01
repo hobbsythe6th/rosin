@@ -20,19 +20,24 @@ use crate::platform::view::get_view_state;
 
 /// The main class of all windows on windows_os in rosin
 pub(crate) const ROSIN_CLASS: PCWSTR = w!("RosinGUI Windows Class");
-pub(crate) const WM_ROSIN_COMMAND: u32 = WM_APP + 1;
 const OK: LRESULT = LRESULT(0);
+
+// here be custom messages
+pub(crate) const WM_ROSIN_COMMAND: u32 = WM_APP + 1;
+pub(crate) const WM_ROSIN_CREATE_WINDOW: u32 = WM_APP + 2;
 
 thread_local! {
     pub(crate) static CURSOR: Cell<Option<HCURSOR>> = Cell::new(None);
     pub(crate) static TIMERS: RefCell<HashMap<usize, NodeId>> = RefCell::new(HashMap::new());
     pub(crate) static NEXT_TIMERID: Cell<usize> = Cell::new(0);
+    pub(crate) static ALL_WINDOWS: Cell<usize> = Cell::new(0);
 }
 
 /// The main procedrual fuction for handling messages in rosin on windows
 pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w_param: WPARAM, l_param: LPARAM) -> LRESULT {
     let view_state = match msg {
         WM_NCCREATE => {
+            ALL_WINDOWS.with(|cell| {cell.set(cell.get() + 1);});
             return unsafe {
                 use windows::Win32::UI::WindowsAndMessaging::{CREATESTRUCTW, GWLP_USERDATA, SetWindowLongPtrW};
 
@@ -105,6 +110,16 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w_param: WPARAM,
                         }
                     }
                 }
+            }
+            OK
+        }
+        WM_ROSIN_CREATE_WINDOW => {
+            let payload = unsafe { Box::from_raw(l_param.0 as *mut Box<dyn std::any::Any + Send + Sync>) };
+            let desc = *payload;
+
+            if let Some(mut ptr) = view_state {
+                let vs = unsafe { ptr.as_mut() };
+                vs.viewport.create_window(desc);
             }
             OK
         }
@@ -268,12 +283,13 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w_param: WPARAM,
             OK
         },
         WM_DESTROY => {
+            ALL_WINDOWS.with(|cell| {cell.set(cell.get() - 1);});
+            if ALL_WINDOWS.get() == 0 {
             unsafe {
-                // SAFETY: the window is getting distroyed here
-                // UNSAFETY(?): Other windows are ignored
+                // SAFETY: the window is getting destroyed here
                 PostQuitMessage(0);
-                return OK;
-            }
+            }};
+            return OK;
         }
         WM_ERASEBKGND => LRESULT(1),
         _ => unsafe {

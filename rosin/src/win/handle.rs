@@ -136,11 +136,22 @@ impl WindowHandle {
     pub fn show_context_menu(&self, _node: Option<NodeId>, _menu: MenuDesc, _pos: Point) {}
 
     pub fn create_window<S: Any + Sync + 'static>(&self, desc: &WindowDesc<S>) {
-        let _desc2 = desc.clone();
-        self.view.queue_on_thread(move |_| {
-            // TODO: get this fixed
-            //std::mem::forget(RosinView::from_new_window(&desc2, None, None, &TranslationMap::default(), *state*, *gpu_ctx*, *vello_renderer*)); // TODO: add state, gpuctx and vello renderer
-        });
+        let inner: Box<dyn Any + Send + Sync> = Box::new(desc.clone());
+        let ptr = Box::into_raw(Box::new(inner)) as isize;
+
+        unsafe {
+            self.view.try_on_trust(move |view| {
+                let res = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                    Some(view.hwnd()),
+                    crate::win::proc_fn::WM_ROSIN_CREATE_WINDOW,
+                    windows::Win32::Foundation::WPARAM(0),
+                    windows::Win32::Foundation::LPARAM(ptr),
+                );
+                if res.is_err() {
+                    drop(Box::from_raw(ptr as *mut Box<dyn Any + Send + Sync>));
+                }
+            });
+        }
     }
 
     pub fn request_close(&self) {

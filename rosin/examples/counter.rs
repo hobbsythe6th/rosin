@@ -28,7 +28,7 @@ fn main_view(state: &State, ui: &mut Ui<State, WindowHandle>) {
             button(ui, id!(), "Count", |s, ctx| {
                 *s.count.write() += 1;
                 #[cfg(debug_assertions)]
-                ctx.platform().send_command(None, CommandId(1));
+                ctx.platform().create_window(&WindowDesc::new(main_view).title("Second").size(300, 200));
             });
         });
 }

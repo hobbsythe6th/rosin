@@ -2,6 +2,7 @@ use std::sync::OnceLock;
 use std::{cell::RefCell, rc::Rc};
 
 use pollster::FutureExt;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 
 use crate::{platform::view::RosinView, prelude::*, vello, wgpu};
 
@@ -140,35 +141,7 @@ impl<S: Sync + 'static> AppLauncher<S> {
         let window_handles: Vec<_> = self
             .windows
             .iter()
-            .map(|window_desc| {
-                RosinView::from_new_window(
-                    window_desc,
-                    Some(instance),
-                    None,
-                    translation_map_ref,
-                    self._state.clone().unwrap(),
-                    gpu_ctx.clone(),
-                    vello_renderer.clone(),
-                )
-                .unwrap_or_else(|err| todo!("Failed to create window: \"{err}\""))
-            })
-            .map(|view| {
-                let platformhandle = crate::platform::handle::WindowHandle::new(view);
-                let rosinhandle = crate::handle::WindowHandle(platformhandle.clone());
-
-                let state = platformhandle.view.try_on_thread(|view| {
-                    return view.get_view_state();
-                });
-
-                let mut nonnull = state.unwrap().unwrap();
-
-                let viewstate = unsafe { nonnull.as_mut() };
-
-                viewstate.handle = Some(rosinhandle.clone());
-                viewstate.viewport.init_viewport(&rosinhandle);
-
-                platformhandle
-            })
+            .map(|window_desc| Self::open_window(window_desc, &translation_map_ref, self._state.clone().unwrap(), gpu_ctx.clone(), vello_renderer.clone()))
             .collect();
 
         #[cfg(debug_assertions)]
@@ -213,5 +186,40 @@ impl<S: Sync + 'static> AppLauncher<S> {
         }
 
         Ok(())
+    }
+
+    pub(crate) fn open_window(
+        desc: &WindowDesc<S>,
+        translation_map: &TranslationMap,
+        app_state: Rc<RefCell<S>>,
+        gpu_ctx: Rc<GpuCtx>,
+        vello_renderer: Rc<RefCell<vello::Renderer>>,
+    ) -> crate::platform::handle::WindowHandle {
+        let instance = unsafe {
+            GetModuleHandleW(None)
+                .unwrap_or_else(|err| {
+                    panic!("app.rs: open_window() - failed to get HINSTANCE {err:?}");
+                })
+                .into()
+        };
+
+        let view = RosinView::from_new_window(desc, Some(instance), None, &translation_map, app_state, gpu_ctx, vello_renderer)
+            .unwrap_or_else(|err| panic!("Failed to create window: \"{err}\""));
+
+        let platformhandle = crate::platform::handle::WindowHandle::new(view);
+        let rosinhandle = crate::handle::WindowHandle(platformhandle.clone());
+
+        let state = platformhandle.view.try_on_thread(|view| {
+            return view.get_view_state();
+        });
+
+        let mut nonnull = state.unwrap().unwrap();
+
+        let viewstate = unsafe { nonnull.as_mut() };
+
+        viewstate.handle = Some(rosinhandle.clone());
+        viewstate.viewport.init_viewport(&rosinhandle);
+
+        platformhandle
     }
 }

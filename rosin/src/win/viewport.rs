@@ -27,11 +27,11 @@ pub(crate) enum PointerKind {
 pub(crate) trait ViewportTrait {
     fn init_viewport(&mut self, handle: &WindowHandle);
     fn render(&mut self, handle: &WindowHandle);
+    fn create_window(&mut self, desc: Box<dyn std::any::Any + Send + Sync>);
     fn input_event(&mut self, kind: PointerKind, event: &PointerEvent, handle: &WindowHandle) -> bool;
     fn timer_event(&mut self, node: NodeId, handle: &WindowHandle) -> bool;
     fn command_event(&mut self, node: Option<NodeId>, command: CommandId, handle: &WindowHandle) -> bool;
     /*
-    fn create_window(&mut self, mtm: MainThreadMarker, view: &RosinView, desc: Box<dyn Any + Send + Sync>);
     fn dispatch_and_redraw(&mut self, view: &RosinView);
     fn anim_frame(&mut self, view: &RosinView);
     fn update_layer(&mut self, view: &RosinView);
@@ -227,6 +227,17 @@ impl<S: Sync + 'static> ViewportTrait for ViewportContainer<S> {
         self.viewport.dispatch_event_queue(&mut self.app_state.borrow_mut(), handle);
 
         return !self.viewport.is_idle();
+    }
+
+    fn create_window(&mut self, desc: Box<dyn std::any::Any + Send + Sync>) {
+        let Ok(desc) = desc.downcast::<WindowDesc<S>>() else {
+            eprintln!("wrong WindowDesc type - rosin::platform::ViewportContainer::create_window()");
+            return;
+        };
+
+        let translation_map = self.viewport.get_translation_map();
+
+        crate::win::app::AppLauncher::<S>::open_window(&desc, &translation_map, self.app_state.clone(), self.gpu_ctx.clone(), self.vello_renderer.clone());
     }
 }
 
