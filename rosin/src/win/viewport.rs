@@ -31,19 +31,19 @@ pub(crate) trait ViewportTrait {
     fn input_event(&mut self, kind: PointerKind, event: &PointerEvent, handle: &WindowHandle) -> bool;
     fn timer_event(&mut self, node: NodeId, handle: &WindowHandle) -> bool;
     fn command_event(&mut self, node: Option<NodeId>, command: CommandId, handle: &WindowHandle) -> bool;
+    fn keyboard_event(&mut self, keyboard_event: &KeyboardEvent, handle: &WindowHandle) -> bool;
     /*
-    fn dispatch_and_redraw(&mut self, view: &RosinView);
-    fn anim_frame(&mut self, view: &RosinView);
-    fn update_layer(&mut self, view: &RosinView);
-    fn reload_assets(&mut self, view: &RosinView);
-    fn close(&mut self, view: &RosinView) -> bool;
-    fn window_event(&mut self, kind: WindowEvent, view: &RosinView);
-    fn keyboard_event(&mut self, ns_event: &NSEvent, view: &RosinView);
-    fn file_dialog_event(&mut self, view: &RosinView, node: NodeId, response: FileDialogResponse);
+    fn dispatch_and_redraw(&mut self);
+    fn anim_frame(&mut self);
+    fn update_layer(&mut self);
+    fn reload_assets(&mut self);
+    fn close(&mut self) -> bool;
+    fn window_event(&mut self, kind: WindowEvent);
+    fn file_dialog_event(&mut self, node: NodeId, response: FileDialogResponse);
     fn change_event(&mut self, node: NodeId);
     fn translation_map(&self) -> TranslationMap;
     fn build_accesskit_update(&mut self) -> Result<TreeUpdate, AccessKitUpdateError>;
-    fn accessibility_action_event(&mut self, view: &RosinView, request: ActionRequest);
+    fn accessibility_action_event(&mut self, request: ActionRequest);
      */
 }
 
@@ -238,6 +238,14 @@ impl<S: Sync + 'static> ViewportTrait for ViewportContainer<S> {
         let translation_map = self.viewport.get_translation_map();
 
         crate::win::app::AppLauncher::<S>::open_window(&desc, &translation_map, self.app_state.clone(), self.gpu_ctx.clone(), self.vello_renderer.clone());
+    }
+
+    fn keyboard_event(&mut self, keyboard_event: &KeyboardEvent, handle: &WindowHandle) -> bool {
+        self.viewport.queue_keyboard_event(keyboard_event);
+
+        self.viewport.dispatch_event_queue(&mut self.app_state.borrow_mut(), handle);
+
+        return !self.viewport.is_idle();
     }
 }
 

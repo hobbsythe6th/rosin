@@ -22,13 +22,18 @@ fn main_view(state: &State, ui: &mut Ui<State, WindowHandle>) {
         .style_sheet(&state.style)
         .classes("root")
         //#[cfg(debug_assertions)]
-        //.event(On::Command, move |s, _| {*s.count.write() += 100})
+        .event(On::Keyboard, move |s, ctx| {
+            let Some(ev) = ctx.keyboard() else { return };
+            if ev.state == KeyState::Down && ev.key == Key::Named(NamedKey::Tab) {
+                ctx.focus_next();
+            }
+        })
         .children(|ui| {
             label(ui, id!(), *state.count).classes("number");
-            button(ui, id!(), "Count", |s, ctx| {
+            button(ui, id!(), "Count", |s, _ctx| {
                 *s.count.write() += 1;
-                #[cfg(debug_assertions)]
-                ctx.platform().create_window(&WindowDesc::new(main_view).title("Second").size(300, 200));
+                //#[cfg(debug_assertions)]
+                //ctx.platform().create_window(&WindowDesc::new(main_view).title("Second").size(300, 200));
             });
         });
 }
