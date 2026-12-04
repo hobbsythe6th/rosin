@@ -22,8 +22,9 @@ fn main_view(state: &State, ui: &mut Ui<State, WindowHandle>) {
         .style_sheet(&state.style)
         .classes("root")
         //#[cfg(debug_assertions)]
-        .event(On::Keyboard, move |s, ctx| {
+        .event(On::Keyboard, move |_, ctx| {
             let Some(ev) = ctx.keyboard() else { return };
+            println!("{ev:?}");
             if ev.state == KeyState::Down && ev.key == Key::Named(NamedKey::Tab) {
                 ctx.focus_next();
             }

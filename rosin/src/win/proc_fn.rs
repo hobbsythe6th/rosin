@@ -4,13 +4,12 @@ use std::ptr::NonNull;
 
 use crate::kurbo::{Point, Vec2};
 use crate::pointer::{PointerButton, PointerButtons, PointerEvent};
-use rosin_core::keyboard_types::Key;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT, ScreenToClient};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, HCURSOR, HTCLIENT, KillTimer, MINMAXINFO, PostQuitMessage, SetCursor, WM_APP, WM_DESTROY, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_TIMER,
+    DefWindowProcW, HCURSOR, HTCLIENT, KillTimer, MINMAXINFO, PostQuitMessage, SetCursor, WM_APP, WM_CHAR, WM_DESTROY, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_TIMER,
 };
 use windows::core::{PCWSTR, w};
 
@@ -30,6 +29,7 @@ thread_local! {
     pub(crate) static TIMERS: RefCell<HashMap<usize, NodeId>> = RefCell::new(HashMap::new());
     pub(crate) static NEXT_TIMERID: Cell<usize> = Cell::new(0);
     pub(crate) static ALL_WINDOWS: Cell<usize> = Cell::new(0);
+    pub(crate) static HIGH_SURROGATE: Cell<Option<u16>> = Cell::new(None);
 }
 
 /// The main procedrual fuction for handling messages in rosin on windows
@@ -322,6 +322,62 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w_param: WPARAM,
                     _ => unreachable!(),
                 },
                 repeat: msg == WM_KEYDOWN && (l_param.0 & 0x40000000) != 0,
+                ..Default::default()
+            };
+            if let Some(mut ptr) = view_state {
+                let vs = unsafe { ptr.as_mut() };
+                let handle = vs.handle.clone();
+                if let Some(handle) = handle {
+                    if vs.viewport.keyboard_event(&event, &handle) {
+                        unsafe {
+                            let _ = InvalidateRect(Some(hwnd), None, false);
+                        }
+                    }
+                }
+            }
+            OK
+        }
+        WM_CHAR => {
+            use crate::keyboard_types::*;
+            
+            let char = w_param.0 as u16;
+
+            if char >= 0xD800 && char <= 0xDBFF {
+                HIGH_SURROGATE.with(|cell| cell.set(Some(char)));
+                return OK;
+            };
+
+            let mut str = String::new();
+            let surrogate = HIGH_SURROGATE.take();
+
+            if char < 0x21 || char == 0x7F { return OK; }
+
+            if surrogate.is_some() {
+                str = String::from_utf16(&[surrogate.unwrap(), char]).unwrap_or(str);
+            } else {
+                str = String::from_utf16(&[char]).unwrap_or(str);
+            };
+
+            if str == String::new() { return OK; }
+
+            let mut modifiers = Modifiers::empty();
+            unsafe {
+                if GetKeyState(VK_SHIFT.0 as i32) < 0 {
+                    modifiers.insert(Modifiers::SHIFT);
+                }
+                if GetKeyState(VK_CONTROL.0 as i32) < 0 {
+                    modifiers.insert(Modifiers::CONTROL);
+                }
+                if GetKeyState(VK_MENU.0 as i32) < 0 {
+                    modifiers.insert(Modifiers::ALT);
+                }
+            }
+
+            let event = KeyboardEvent {
+                key: Key::Character(str),
+                modifiers,
+                state: KeyState::Down,
+                repeat: (l_param.0 & 0x40000000) != 0,
                 ..Default::default()
             };
             if let Some(mut ptr) = view_state {
