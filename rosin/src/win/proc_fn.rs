@@ -1,26 +1,34 @@
-use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
-use std::ptr::NonNull;
-
-use crate::ime::{Action, HorizontalDirection, InputHandler, Movement, SelectionUnit, VerticalDirection};
-use crate::kurbo::{Point, Vec2};
-use crate::pointer::{PointerButton, PointerButtons, PointerEvent};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT, ScreenToClient};
-use windows::Win32::UI::Controls::WM_MOUSELEAVE;
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_A, VK_BACK, VK_C, VK_CONTROL, VK_DELETE, VK_DOWN,
-    VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP, VK_V, VK_X,
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    ptr::NonNull,
 };
-use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, HCURSOR, HTCLIENT, KillTimer, MINMAXINFO, PostQuitMessage, SetCursor, WM_APP, WM_CHAR, WM_DESTROY, WM_ERASEBKGND, WM_GETMINMAXINFO,
-    WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_PAINT, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_TIMER,
+
+use crate::{
+    ime::{Action, HorizontalDirection, InputHandler, Movement, SelectionUnit, VerticalDirection},
+    keyboard_types::*,
+    kurbo::{Point, Vec2},
+    nodeid::NodeId,
+    platform::view::get_view_state,
+    pointer::{PointerButton, PointerButtons, PointerEvent},
+};
+use windows::Win32::{
+    Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+    Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT, ScreenToClient},
+    UI::{
+        Controls::WM_MOUSELEAVE,
+        Input::KeyboardAndMouse::{
+            GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_A, VK_BACK, VK_C, VK_CONTROL, VK_DELETE,
+            VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP, VK_V, VK_X,
+        },
+        WindowsAndMessaging::{
+            CREATESTRUCTW, DefWindowProcW, GWLP_USERDATA, HCURSOR, HTCLIENT, KillTimer, MINMAXINFO, PostQuitMessage, SetCursor, SetWindowLongPtrW, WM_APP,
+            WM_CHAR, WM_DESTROY, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
+            WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_TIMER,
+        },
+    },
 };
 use windows::core::{PCWSTR, w};
-
-use crate::nodeid::NodeId;
-use crate::platform::view::get_view_state;
 
 /// The main class of all windows on windows_os in rosin
 pub(crate) const ROSIN_CLASS: PCWSTR = w!("RosinGUI Windows Class");
@@ -48,8 +56,6 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w_param: WPARAM,
                 cell.set(cell.get() + 1);
             });
             return unsafe {
-                use windows::Win32::UI::WindowsAndMessaging::{CREATESTRUCTW, GWLP_USERDATA, SetWindowLongPtrW};
-
                 // Guaranteed to get a CREATESTRUCT
                 let create_struct = (l_param.0 as *const CREATESTRUCTW).as_ref().unwrap_unchecked();
 
@@ -308,8 +314,6 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w_param: WPARAM,
             OK
         },
         WM_KEYDOWN | WM_KEYUP => {
-            use crate::keyboard_types::*;
-
             let mut modifiers = Modifiers::empty();
             unsafe {
                 if GetKeyState(VK_SHIFT.0 as i32) < 0 {
@@ -393,8 +397,6 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w_param: WPARAM,
             OK
         }
         WM_CHAR => {
-            use crate::keyboard_types::*;
-
             let char = w_param.0 as u16;
 
             if char >= 0xD800 && char <= 0xDBFF {
@@ -499,8 +501,6 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w_param: WPARAM,
 }
 
 fn key_to_action(key: &crate::keyboard_types::Key, mods: crate::keyboard_types::Modifiers) -> Option<crate::ime::Action> {
-    use crate::keyboard_types::*;
-
     let ctrl = mods.ctrl();
     let shift = mods.shift();
 

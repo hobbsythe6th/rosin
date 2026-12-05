@@ -1,17 +1,23 @@
-use std::cell::RefCell;
-use std::rc::Rc;
-use std::{any::Any, collections::VecDeque, sync::Mutex};
+use std::{any::Any, cell::RefCell, collections::VecDeque, rc::Rc, sync::Mutex};
 
 use rosin_core::vello;
-use windows::Win32::Foundation::{HINSTANCE, HWND};
-use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::WindowsAndMessaging::{GetDesktopWindow, GetWindowRect, GetWindowThreadProcessId, SW_NORMAL, ShowWindowAsync};
+
+use windows::Win32::{
+    Foundation::{HINSTANCE, HWND},
+    System::Threading::GetCurrentThreadId,
+    UI::WindowsAndMessaging::{
+        GWLP_USERDATA, GetDesktopWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, SW_NORMAL, ShowWindowAsync, WS_CAPTION,
+        WS_EX_OVERLAPPEDWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SIZEBOX, WS_SYSMENU,
+    },
+};
 use windows::core::Error;
 
-use crate::win::viewport::{ViewportContainer, ViewportTrait};
-use crate::{kurbo::Size, prelude::*};
-
-use crate::desc::WindowDesc;
+use crate::{
+    desc::WindowDesc,
+    kurbo::Size,
+    prelude::*,
+    win::viewport::{ViewportContainer, ViewportTrait},
+};
 
 // these 2 are separate to not drop the vec within the same fn,
 // to not cause a mem leak and to break apart the "expensive part" and the "cheep part"
@@ -322,8 +328,6 @@ impl RosinView {
         gpu_ctx: Rc<GpuCtx>,
         vello_renderer: Rc<RefCell<vello::Renderer>>,
     ) -> Result<RosinView, Error> {
-        use windows::Win32::UI::WindowsAndMessaging::{WS_CAPTION, WS_EX_OVERLAPPEDWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SIZEBOX, WS_SYSMENU};
-
         #[cfg(debug_assertions)]
         println!("Initializing Rosin view");
 
@@ -439,8 +443,6 @@ impl RosinView {
 impl Drop for RosinView {
     fn drop(&mut self) {
         unsafe {
-            use windows::Win32::UI::WindowsAndMessaging::{GWLP_USERDATA, GetWindowLongPtrW};
-
             // SAFETY: self.hwnd is a valid handle
             debug_assert!(!self.hwnd.is_invalid(), "`hwnd` at this point should be a valid window handle");
             if let Some(view_state) = std::ptr::NonNull::new(GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut ViewState) {
@@ -511,8 +513,6 @@ impl ViewState {
 
 /// SAFETY: hwnd must be a handle to a valid window
 pub unsafe fn get_view_state(hwnd: HWND) -> Option<std::ptr::NonNull<ViewState>> {
-    use windows::Win32::UI::WindowsAndMessaging::{GWLP_USERDATA, GetWindowLongPtrW};
-
     unsafe {
         // SAFETY: hwnd is valid
         std::ptr::NonNull::new(GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut ViewState)

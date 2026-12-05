@@ -1,20 +1,23 @@
-use std::{any::Any, num::NonZeroIsize, sync::Arc, time::Duration};
+use std::{any::Any, num::NonZeroIsize, path::*, sync::Arc, time::Duration};
 
 use raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawWindowHandle, Win32WindowHandle, WindowHandle as RWHWindowHandle};
 use windows::Win32::{
-    Foundation::{GlobalFree, HGLOBAL},
+    Foundation::{GlobalFree, HGLOBAL, LPARAM, RECT, WPARAM},
     System::{
+        Com::*,
+        DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData},
         LibraryLoader::GetModuleHandleW,
-        Memory::{GlobalLock, GlobalUnlock},
+        Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
+        Ole::CF_UNICODETEXT,
     },
-    UI::{Shell::Common::COMDLG_FILTERSPEC, WindowsAndMessaging::PostMessageW},
+    UI::{HiDpi::GetDpiForWindow, Shell::Common::COMDLG_FILTERSPEC, Shell::*, WindowsAndMessaging::*},
 };
+use windows::core::{HSTRING, PCWSTR, w};
 
 use crate::{
     kurbo::{Point, Size},
-    platform::view::{RosinView, ThreadLockedView},
+    platform::view::{RosinView, ThreadLockedView, ViewStateSize, f64_to_i32, utf8_to_utf16, utf16_as_pcwstr},
     prelude::*,
-    win::view::f64_to_i32,
 };
 
 pub(crate) struct WindowHandle {
@@ -78,11 +81,6 @@ impl WindowHandle {
     }
 
     pub fn get_logical_size(&self) -> Size {
-        use windows::Win32::Foundation::RECT;
-        use windows::Win32::UI::HiDpi::GetDpiForWindow;
-        use windows::Win32::UI::WindowsAndMessaging::GetDesktopWindow;
-        use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
-
         self.view.block_on_thread(
             // uses the formula `DIPs = pixels / (DPI / USER_DEFAULT_SCREEN_DPI)` but refactored a bit
             |view| {
@@ -109,9 +107,6 @@ impl WindowHandle {
     }
 
     pub fn get_physical_size(&self) -> Size {
-        use windows::Win32::Foundation::RECT;
-        use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
-
         self.view.block_on_thread(|view| {
             let mut rect: RECT = Default::default();
 
@@ -175,9 +170,6 @@ impl WindowHandle {
     }
 
     pub fn request_close(&self) {
-        use windows::Win32::Foundation::{LPARAM, WPARAM};
-        use windows::Win32::UI::WindowsAndMessaging::WM_CLOSE;
-
         self.view.queue_on_thread(move |view| unsafe {
             let res = PostMessageW(Some(view.hwnd()), WM_CLOSE, WPARAM(0), LPARAM(0));
 
@@ -187,7 +179,6 @@ impl WindowHandle {
     }
 
     pub fn request_exit(&self) {
-        use windows::Win32::UI::WindowsAndMessaging::PostQuitMessage;
         self.view.queue_on_thread(move |_| unsafe {
             PostQuitMessage(0);
         })
@@ -197,8 +188,6 @@ impl WindowHandle {
         let size = size.map(Into::into);
 
         self.view.queue_on_thread(move |view| {
-            use crate::platform::view::ViewStateSize;
-
             let Some(view_state) = view.get_view_state() else { return };
 
             let max_size = match size {
@@ -220,8 +209,6 @@ impl WindowHandle {
         let size = size.map(Into::into);
 
         self.view.queue_on_thread(move |view| {
-            use crate::platform::view::ViewStateSize;
-
             let Some(view_state) = view.get_view_state() else { return };
 
             let min_size = match size {
@@ -240,9 +227,6 @@ impl WindowHandle {
     }
 
     pub fn set_position(&self, position: impl Into<Point>) {
-        use crate::platform::view::f64_to_i32;
-        use windows::Win32::UI::WindowsAndMessaging::{SWP_ASYNCWINDOWPOS, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos};
-
         let position = position.into();
 
         unsafe {
@@ -265,8 +249,6 @@ impl WindowHandle {
     }
 
     pub fn set_resizable(&self, resizeable: bool) {
-        use windows::Win32::UI::WindowsAndMessaging::{GWL_STYLE, GetWindowLongPtrW, SetWindowLongPtrW, WS_SIZEBOX};
-
         unsafe {
             // TEMP SAFETY: read the **WIN32 THREAD SAFETY** comment from `.../rosin/src/win/mod.rs`
             self.view.try_on_trust(move |view| {
@@ -281,9 +263,6 @@ impl WindowHandle {
     }
 
     pub fn set_size(&self, size: impl Into<Size>) {
-        use crate::platform::view::f64_to_i32;
-        use windows::Win32::UI::WindowsAndMessaging::{SWP_ASYNCWINDOWPOS, SWP_NOMOVE, SWP_NOZORDER, SetWindowPos};
-
         let size = size.into();
 
         unsafe {
@@ -311,7 +290,7 @@ impl WindowHandle {
         let title = title.into();
         unsafe {
             self.view.queue_on_thread(move |view| {
-                let res = windows::Win32::UI::WindowsAndMessaging::SetWindowTextW(view.hwnd(), &windows::core::HSTRING::from(&title));
+                let res = SetWindowTextW(view.hwnd(), &windows::core::HSTRING::from(&title));
                 #[cfg(debug_assertions)]
                 println!("set title {0} with result {1:?}", title, res)
             })
@@ -321,10 +300,8 @@ impl WindowHandle {
     pub fn minimize(&self) {
         unsafe {
             self.view.try_on_trust(|view| {
-                use windows::Win32::UI::WindowsAndMessaging::SW_MINIMIZE;
-
                 // SAFETY: all given values are valid
-                let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindowAsync(view.hwnd(), SW_MINIMIZE);
+                let _ = ShowWindowAsync(view.hwnd(), SW_MINIMIZE);
             });
         }
     }
@@ -332,10 +309,8 @@ impl WindowHandle {
     pub fn maximize(&self) {
         unsafe {
             self.view.try_on_trust(|view| {
-                use windows::Win32::UI::WindowsAndMessaging::SW_MAXIMIZE;
-
                 // SAFETY: all given values are valid
-                let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindowAsync(view.hwnd(), SW_MAXIMIZE);
+                let _ = ShowWindowAsync(view.hwnd(), SW_MAXIMIZE);
             });
         }
     }
@@ -343,17 +318,13 @@ impl WindowHandle {
     pub fn restore(&self) {
         unsafe {
             self.view.try_on_trust(|view| {
-                use windows::Win32::UI::WindowsAndMessaging::SW_RESTORE;
-
                 // SAFETY: all given values are valid
-                let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindowAsync(view.hwnd(), SW_RESTORE);
+                let _ = ShowWindowAsync(view.hwnd(), SW_RESTORE);
             });
         }
     }
 
     pub fn set_cursor(&self, cursor: CursorType) {
-        use windows::Win32::UI::WindowsAndMessaging::*;
-
         self.view.queue_on_thread(move |_| {
             unsafe {
                 // the none can be replaced later for custom cursors
@@ -406,30 +377,18 @@ impl WindowHandle {
     }
 
     pub fn hide_cursor(&self) {
-        use windows::Win32::UI::WindowsAndMessaging::ShowCursor;
-
         self.view.queue_on_thread(|_| unsafe {
             ShowCursor(false);
         })
     }
 
     pub fn unhide_cursor(&self) {
-        use windows::Win32::UI::WindowsAndMessaging::ShowCursor;
-
         self.view.queue_on_thread(|_| unsafe {
             ShowCursor(true);
         })
     }
 
     pub fn set_clipboard_text(&self, text: &str) {
-        use crate::platform::view::utf8_to_utf16;
-
-        use windows::Win32::System::{
-            DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
-            Memory::{GMEM_MOVEABLE, GlobalAlloc},
-            Ole::CF_UNICODETEXT,
-        };
-
         let utf16 = utf8_to_utf16(text);
 
         self.view.block_on_thread(move |view| unsafe {
@@ -438,14 +397,17 @@ impl WindowHandle {
                 return;
             }
             let res = EmptyClipboard();
-            if res.is_err(){
+            if res.is_err() {
                 CloseClipboard().ok();
                 return;
             }
 
             let bytes = utf16.len() * 2;
 
-            let Some(mem) = GlobalAlloc(GMEM_MOVEABLE, bytes).ok() else { CloseClipboard().ok(); return; };
+            let Some(mem) = GlobalAlloc(GMEM_MOVEABLE, bytes).ok() else {
+                CloseClipboard().ok();
+                return;
+            };
 
             let destination = GlobalLock(mem);
 
@@ -457,8 +419,7 @@ impl WindowHandle {
                 if res.is_err() {
                     let _ = GlobalFree(Some(mem));
                 }
-            }
-            else {
+            } else {
                 let _ = GlobalFree(Some(mem));
             }
 
@@ -467,11 +428,6 @@ impl WindowHandle {
     }
 
     pub fn get_clipboard_text(&self) -> Option<String> {
-        use windows::Win32::System::{
-            DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard},
-            Ole::CF_UNICODETEXT,
-        };
-
         self.view.block_on_thread(move |view| {
             unsafe { OpenClipboard(Some(view.hwnd())).ok()? }
 
@@ -507,13 +463,6 @@ impl WindowHandle {
     }
 
     pub fn open_url(&self, url: &str) {
-        use windows::{
-            Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_NORMAL},
-            core::w,
-        };
-
-        use super::view::{utf8_to_utf16, utf16_as_pcwstr};
-
         let url_utf16 = utf8_to_utf16(url);
 
         let job: Box<dyn FnOnce() + Send> = Box::new(move || {
@@ -556,11 +505,6 @@ impl WindowHandle {
     }
 
     pub fn open_file_dialog(&self, _node: Option<NodeId>, options: FileDialogOptions) {
-        use std::path::*;
-        use windows::Win32::System::Com::*;
-        use windows::Win32::UI::Shell::*;
-        use windows::core::{HSTRING, PCWSTR};
-
         let options = options.clone();
 
         self.view.queue_on_thread(move |view| unsafe {
@@ -664,11 +608,6 @@ impl WindowHandle {
 
     //TODO: use the _node
     pub fn save_file_dialog(&self, _node: Option<NodeId>, options: FileDialogOptions) {
-        use std::path::*;
-        use windows::Win32::System::Com::*;
-        use windows::Win32::UI::Shell::*;
-        use windows::core::{HSTRING, PCWSTR};
-
         let options = options.clone();
 
         self.view.queue_on_thread(move |view| unsafe {
@@ -783,8 +722,6 @@ impl WindowHandle {
     }
 
     pub fn timer(&self, node: Option<NodeId>, delay: Duration) {
-        use windows::Win32::UI::WindowsAndMessaging::SetTimer;
-
         if let Some(node) = node {
             let ms = delay.as_millis().min(u32::MAX as u128) as u32;
 
@@ -806,9 +743,6 @@ impl WindowHandle {
     where
         C: Into<CommandId> + Copy,
     {
-        use windows::Win32::UI::WindowsAndMessaging::{MB_OK, MessageBoxW};
-        use windows::core::HSTRING;
-
         let title = String::from(title);
         let details = String::from(details);
 

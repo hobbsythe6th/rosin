@@ -1,8 +1,10 @@
-use std::sync::OnceLock;
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, sync::OnceLock};
 
 use pollster::FutureExt;
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::{
+    System::LibraryLoader::GetModuleHandleW,
+    UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, MSG, TranslateMessage},
+};
 
 use crate::{platform::view::RosinView, prelude::*, vello, wgpu};
 
@@ -12,7 +14,7 @@ pub(crate) struct AppLauncher<S: Sync + 'static> {
     windows: Vec<WindowDesc<S>>,
     translation_map: Option<TranslationMap>,
     wgpu_config: WgpuConfig,
-    _state: Option<Rc<RefCell<S>>>,
+    state: Option<Rc<RefCell<S>>>,
 }
 
 impl<S: Sync + 'static> AppLauncher<S> {
@@ -21,7 +23,7 @@ impl<S: Sync + 'static> AppLauncher<S> {
             windows: vec![window],
             translation_map: None,
             wgpu_config: WgpuConfig::default(),
-            _state: None,
+            state: None,
         }
     }
 
@@ -35,18 +37,10 @@ impl<S: Sync + 'static> AppLauncher<S> {
         self
     }
 
-    pub fn run(self, _state: S, _translation_map: TranslationMap) -> Result<(), LaunchError> {
-        self.run_impl(_state, _translation_map)
-    }
-
-    fn run_impl(mut self, state: S, translation_map: TranslationMap) -> Result<(), LaunchError> {
+    pub fn run(mut self, state: S, translation_map: TranslationMap) -> Result<(), LaunchError> {
         if APP_STARTED.set(()).is_err() {
             return Err(LaunchError::AlreadyStarted);
         }
-
-        use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, MSG, TranslateMessage};
-
-        println!("Running {}", self.windows.first().unwrap().title.as_deref().unwrap_or("rosin app")); // TODO remove
 
         let instance = unsafe {
             // TODO: failure to create a window should **not** cause a crash
@@ -132,7 +126,7 @@ impl<S: Sync + 'static> AppLauncher<S> {
             compositor,
         });
 
-        self._state = Some(Rc::new(RefCell::new(state)));
+        self.state = Some(Rc::new(RefCell::new(state)));
         self.translation_map = Some(translation_map);
 
         // temp fix
@@ -141,7 +135,7 @@ impl<S: Sync + 'static> AppLauncher<S> {
         let window_handles: Vec<_> = self
             .windows
             .iter()
-            .map(|window_desc| Self::open_window(window_desc, &translation_map_ref, self._state.clone().unwrap(), gpu_ctx.clone(), vello_renderer.clone()))
+            .map(|window_desc| Self::open_window(window_desc, &translation_map_ref, self.state.clone().unwrap(), gpu_ctx.clone(), vello_renderer.clone()))
             .collect();
 
         #[cfg(debug_assertions)]
