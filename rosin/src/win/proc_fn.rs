@@ -2,15 +2,15 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ptr::NonNull;
 
-use crate::ime::{Action, HorizontalDirection, InputHandler, Movement, VerticalDirection};
+use crate::ime::{Action, HorizontalDirection, InputHandler, Movement, SelectionUnit, VerticalDirection};
 use crate::kurbo::{Point, Vec2};
 use crate::pointer::{PointerButton, PointerButtons, PointerEvent};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT, ScreenToClient};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END,
-    VK_ESCAPE, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_A, VK_BACK, VK_C, VK_CONTROL, VK_DELETE, VK_DOWN,
+    VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP, VK_V, VK_X,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, HCURSOR, HTCLIENT, KillTimer, MINMAXINFO, PostQuitMessage, SetCursor, WM_APP, WM_CHAR, WM_DESTROY, WM_ERASEBKGND, WM_GETMINMAXINFO,
@@ -310,6 +310,19 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w_param: WPARAM,
         WM_KEYDOWN | WM_KEYUP => {
             use crate::keyboard_types::*;
 
+            let mut modifiers = Modifiers::empty();
+            unsafe {
+                if GetKeyState(VK_SHIFT.0 as i32) < 0 {
+                    modifiers.insert(Modifiers::SHIFT);
+                }
+                if GetKeyState(VK_CONTROL.0 as i32) < 0 {
+                    modifiers.insert(Modifiers::CONTROL);
+                }
+                if GetKeyState(VK_MENU.0 as i32) < 0 {
+                    modifiers.insert(Modifiers::ALT);
+                }
+            }
+
             let key = match VIRTUAL_KEY(w_param.0 as u16) {
                 VK_TAB => Key::Named(NamedKey::Tab),
                 VK_RETURN => Key::Named(NamedKey::Enter),
@@ -325,21 +338,13 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w_param: WPARAM,
                 VK_PRIOR => Key::Named(NamedKey::PageUp),
                 VK_NEXT => Key::Named(NamedKey::PageDown),
                 VK_SPACE => Key::Character(" ".into()),
+                // shortcuts: paste, copy, cut, etc.
+                VK_C if modifiers.ctrl() => Key::Character("c".into()),
+                VK_A if modifiers.ctrl() => Key::Character("a".into()),
+                VK_V if modifiers.ctrl() => Key::Character("v".into()),
+                VK_X if modifiers.ctrl() => Key::Character("x".into()),
                 _ => return OK,
             };
-
-            let mut modifiers = Modifiers::empty();
-            unsafe {
-                if GetKeyState(VK_SHIFT.0 as i32) < 0 {
-                    modifiers.insert(Modifiers::SHIFT);
-                }
-                if GetKeyState(VK_CONTROL.0 as i32) < 0 {
-                    modifiers.insert(Modifiers::CONTROL);
-                }
-                if GetKeyState(VK_MENU.0 as i32) < 0 {
-                    modifiers.insert(Modifiers::ALT);
-                }
-            }
 
             if let Some(mut ptr) = view_state {
                 let vs = unsafe { ptr.as_mut() };
@@ -580,6 +585,13 @@ fn key_to_action(key: &crate::keyboard_types::Key, mods: crate::keyboard_types::
         }
         Key::Named(NamedKey::Enter) => Some(Action::InsertNewLine),
         Key::Named(NamedKey::Escape) => Some(Action::Cancel),
+        Key::Character(s) if ctrl => match s.as_str() {
+            "a" => Some(Action::Select(SelectionUnit::All)),
+            "c" => Some(Action::Copy),
+            "v" => Some(Action::Paste),
+            "x" => Some(Action::Cut),
+            _ => None,
+        },
         _ => None,
     }
 }

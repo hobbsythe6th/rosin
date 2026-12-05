@@ -2,7 +2,11 @@ use std::{any::Any, num::NonZeroIsize, sync::Arc, time::Duration};
 
 use raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawWindowHandle, Win32WindowHandle, WindowHandle as RWHWindowHandle};
 use windows::Win32::{
-    System::LibraryLoader::GetModuleHandleW,
+    Foundation::{GlobalFree, HGLOBAL},
+    System::{
+        LibraryLoader::GetModuleHandleW,
+        Memory::{GlobalLock, GlobalUnlock},
+    },
     UI::{Shell::Common::COMDLG_FILTERSPEC, WindowsAndMessaging::PostMessageW},
 };
 
@@ -417,43 +421,49 @@ impl WindowHandle {
         })
     }
 
-    pub fn set_clipboard_text(&self, _text: &str) {
-        /*
-        // I believe I am on the right track with this code.
-        // I would like to have the ability to requeue code that fails though
-        // running low on time though so simply comma comment this out and leave it for later
-
-        use crate::platform::view::{
-            utf8_to_utf16,
-            utf16_as_pcwstr,
-        };
+    pub fn set_clipboard_text(&self, text: &str) {
+        use crate::platform::view::utf8_to_utf16;
 
         use windows::Win32::System::{
-            DataExchange::{
-                OpenClipboard,
-                CloseClipboard,
-                EmptyClipboard,
-                SetClipboardData,
-            },
-
+            DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
+            Memory::{GMEM_MOVEABLE, GlobalAlloc},
             Ole::CF_UNICODETEXT,
         };
 
         let utf16 = utf8_to_utf16(text);
 
-        self.view.queue_on_thread(
-            |view| {
-                unsafe {
-                    OpenClipboard(Some(view.hwnd())).ok()?;
-                    EmptyClipboard().ok()?;
+        self.view.block_on_thread(move |view| unsafe {
+            let res = OpenClipboard(Some(view.hwnd()));
+            if res.is_err() {
+                return;
+            }
+            let res = EmptyClipboard();
+            if res.is_err(){
+                CloseClipboard().ok();
+                return;
+            }
 
-                    SetClipboardData(CF_UNICODETEXT.0 as u32, /* utf16 -> hmem */)
+            let bytes = utf16.len() * 2;
 
-                    CloseClipboard().ok()?;
+            let Some(mem) = GlobalAlloc(GMEM_MOVEABLE, bytes).ok() else { CloseClipboard().ok(); return; };
+
+            let destination = GlobalLock(mem);
+
+            if !destination.is_null() {
+                std::ptr::copy_nonoverlapping(utf16.as_ptr(), destination as *mut u16, utf16.len());
+                let _ = GlobalUnlock(mem);
+
+                let res = SetClipboardData(CF_UNICODETEXT.0 as u32, Some(windows::Win32::Foundation::HANDLE(mem.0)));
+                if res.is_err() {
+                    let _ = GlobalFree(Some(mem));
                 }
             }
-        )
-        */
+            else {
+                let _ = GlobalFree(Some(mem));
+            }
+
+            CloseClipboard().ok();
+        })
     }
 
     pub fn get_clipboard_text(&self) -> Option<String> {
@@ -465,38 +475,34 @@ impl WindowHandle {
         self.view.block_on_thread(move |view| {
             unsafe { OpenClipboard(Some(view.hwnd())).ok()? }
 
-            let handle = unsafe { GetClipboardData(CF_UNICODETEXT.0 as u32).ok()? };
+            let Ok(handle) = (unsafe { GetClipboardData(CF_UNICODETEXT.0 as u32) }) else {
+                unsafe { CloseClipboard().ok() };
+                return None;
+            };
 
-            let mut got_carrige_feed = false;
+            let hglobal = HGLOBAL(handle.0);
+            let win32_str = unsafe { GlobalLock(hglobal) } as *const u16;
+            if win32_str.is_null() {
+                unsafe { CloseClipboard().ok() };
+                return None;
+            }
+
             let mut idx = 0;
-            let win32_str = handle.0 as *mut u16;
-
-            let mut string = String::new();
-
             while unsafe { *win32_str.add(idx) } != 0 {
-                let c = unsafe { char::from_u32_unchecked(*win32_str.add(idx) as u32) };
-
-                match c {
-                    '\r' => got_carrige_feed = true,
-                    '\n' => {
-                        got_carrige_feed = false;
-                        string.push('\n');
-                    }
-                    c => {
-                        if got_carrige_feed {
-                            string.push('\r');
-                            got_carrige_feed = false;
-                        }
-                        string.push(c);
-                    }
-                }
-
                 idx += 1;
             }
 
+            let slice = unsafe { std::slice::from_raw_parts(win32_str, idx) };
+
+            let str = String::from_utf16_lossy(slice).replace("\r\n", "\n");
+
+            unsafe {
+                let _ = GlobalUnlock(hglobal);
+            };
+
             unsafe { CloseClipboard().ok()? }
 
-            Some(string)
+            Some(str)
         })
     }
 
