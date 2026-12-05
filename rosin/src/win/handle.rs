@@ -55,7 +55,23 @@ impl WindowHandle {
         }
     }
 
-    pub fn set_input_handler(&self, _id: Option<NodeId>, _handler: Option<Box<dyn InputHandler + Send + Sync>>) {}
+    pub fn set_input_handler(&self, node: Option<NodeId>, handler: Option<Box<dyn InputHandler + Send + Sync>>) {
+        let payload = Box::new((node, handler));
+        let ptr = Box::into_raw(payload) as isize;
+        unsafe {
+            self.view.try_on_trust(move |view| {
+                let res = PostMessageW(
+                    Some(view.hwnd()),
+                    crate::win::proc_fn::WM_ROSIN_SET_INPUT,
+                    windows::Win32::Foundation::WPARAM(0),
+                    windows::Win32::Foundation::LPARAM(ptr),
+                );
+                if res.is_err() {
+                    drop(Box::from_raw(ptr as *mut (Option<NodeId>, Option<Box<dyn InputHandler + Send + Sync>>)));
+                }
+            });
+        }
+    }
 
     pub fn get_logical_size(&self) -> Size {
         use windows::Win32::Foundation::RECT;
@@ -494,8 +510,8 @@ impl WindowHandle {
 
         let url_utf16 = utf8_to_utf16(url);
 
-        self.view.queue_on_thread(move |view| {
-            let result = unsafe { ShellExecuteW(Some(view.hwnd()), w!("open"), utf16_as_pcwstr(&url_utf16), None, None, SW_NORMAL) };
+        let job: Box<dyn FnOnce() + Send> = Box::new(move || {
+            let result = unsafe { ShellExecuteW(None, w!("open"), utf16_as_pcwstr(&url_utf16), None, None, SW_NORMAL) };
 
             // incase error handling is ever added this link lists all the error codes
             // https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shellexecutew
@@ -510,7 +526,23 @@ impl WindowHandle {
                 }
                 33.. => (),
             }
-        })
+        });
+
+        let payload = Box::new(job);
+        let ptr = Box::into_raw(payload) as isize;
+        unsafe {
+            self.view.try_on_trust(move |view| {
+                let res = PostMessageW(
+                    Some(view.hwnd()),
+                    crate::win::proc_fn::WM_ROSIN_QUEUE_FN,
+                    windows::Win32::Foundation::WPARAM(0),
+                    windows::Win32::Foundation::LPARAM(ptr),
+                );
+                if res.is_err() {
+                    drop(Box::from_raw(ptr as *mut Box<dyn FnOnce() + Send>));
+                }
+            });
+        }
 
         // https://learn.microsoft.com/en-us/windows/win32/winhttp/iwinhttprequest-open
         // https://learn.microsoft.com/en-us/windows/win32/winhttp/winhttprequest

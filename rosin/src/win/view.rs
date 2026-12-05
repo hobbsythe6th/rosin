@@ -488,6 +488,8 @@ pub(crate) struct ViewState {
     pub size_bounds: ViewStateSizeBounds,
     pub viewport: Box<dyn ViewportTrait>,
     pub handle: Option<WindowHandle>,
+    pub input_handler: Option<Box<dyn InputHandler + Send + Sync>>,
+    pub input_node: Option<NodeId>,
 }
 
 impl ViewState {
@@ -501,6 +503,8 @@ impl ViewState {
             size_bounds,
             viewport,
             handle: None,
+            input_handler: None,
+            input_node: None,
         }
     }
 }

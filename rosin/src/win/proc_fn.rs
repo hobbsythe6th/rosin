@@ -2,14 +2,20 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ptr::NonNull;
 
+use crate::ime::{Action, HorizontalDirection, InputHandler, Movement, VerticalDirection};
 use crate::kurbo::{Point, Vec2};
 use crate::pointer::{PointerButton, PointerButtons, PointerEvent};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT, ScreenToClient};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END,
+    VK_ESCAPE, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, HCURSOR, HTCLIENT, KillTimer, MINMAXINFO, PostQuitMessage, SetCursor, WM_APP, WM_CHAR, WM_DESTROY, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_TIMER,
+    DefWindowProcW, HCURSOR, HTCLIENT, KillTimer, MINMAXINFO, PostQuitMessage, SetCursor, WM_APP, WM_CHAR, WM_DESTROY, WM_ERASEBKGND, WM_GETMINMAXINFO,
+    WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_PAINT, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_TIMER,
 };
 use windows::core::{PCWSTR, w};
 
@@ -23,6 +29,8 @@ const OK: LRESULT = LRESULT(0);
 // here be custom messages
 pub(crate) const WM_ROSIN_COMMAND: u32 = WM_APP + 1;
 pub(crate) const WM_ROSIN_CREATE_WINDOW: u32 = WM_APP + 2;
+pub(crate) const WM_ROSIN_SET_INPUT: u32 = WM_APP + 3;
+pub(crate) const WM_ROSIN_QUEUE_FN: u32 = WM_APP + 4;
 
 thread_local! {
     pub(crate) static CURSOR: Cell<Option<HCURSOR>> = Cell::new(None);
@@ -36,7 +44,9 @@ thread_local! {
 pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w_param: WPARAM, l_param: LPARAM) -> LRESULT {
     let view_state = match msg {
         WM_NCCREATE => {
-            ALL_WINDOWS.with(|cell| {cell.set(cell.get() + 1);});
+            ALL_WINDOWS.with(|cell| {
+                cell.set(cell.get() + 1);
+            });
             return unsafe {
                 use windows::Win32::UI::WindowsAndMessaging::{CREATESTRUCTW, GWLP_USERDATA, SetWindowLongPtrW};
 
@@ -112,6 +122,17 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w_param: WPARAM,
             }
             OK
         }
+        WM_ROSIN_SET_INPUT => {
+            let payload = unsafe { Box::from_raw(l_param.0 as *mut (Option<NodeId>, Option<Box<dyn InputHandler + Send + Sync>>)) };
+            let (node, handler) = *payload;
+
+            if let Some(mut ptr) = view_state {
+                let vs = unsafe { ptr.as_mut() };
+                vs.input_node = node;
+                vs.input_handler = handler;
+            }
+            OK
+        }
         WM_ROSIN_CREATE_WINDOW => {
             let payload = unsafe { Box::from_raw(l_param.0 as *mut Box<dyn std::any::Any + Send + Sync>) };
             let desc = *payload;
@@ -120,6 +141,11 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w_param: WPARAM,
                 let vs = unsafe { ptr.as_mut() };
                 vs.viewport.create_window(desc);
             }
+            OK
+        }
+        WM_ROSIN_QUEUE_FN => {
+            let payload = unsafe { Box::from_raw(l_param.0 as *mut Box<dyn FnOnce() + Send>) };
+            (*payload)();
             OK
         }
         WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP => {
@@ -296,8 +322,10 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w_param: WPARAM,
                 VK_RIGHT => Key::Named(NamedKey::ArrowRight),
                 VK_UP => Key::Named(NamedKey::ArrowUp),
                 VK_DOWN => Key::Named(NamedKey::ArrowDown),
+                VK_PRIOR => Key::Named(NamedKey::PageUp),
+                VK_NEXT => Key::Named(NamedKey::PageDown),
                 VK_SPACE => Key::Character(" ".into()),
-                _ => return OK
+                _ => return OK,
             };
 
             let mut modifiers = Modifiers::empty();
@@ -313,19 +341,41 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w_param: WPARAM,
                 }
             }
 
-            let event = KeyboardEvent {
-                key,
-                modifiers,
-                state: match msg {
-                    WM_KEYDOWN => KeyState::Down,
-                    WM_KEYUP => KeyState::Up,
-                    _ => unreachable!(),
-                },
-                repeat: msg == WM_KEYDOWN && (l_param.0 & 0x40000000) != 0,
-                ..Default::default()
-            };
             if let Some(mut ptr) = view_state {
                 let vs = unsafe { ptr.as_mut() };
+                if msg == WM_KEYDOWN {
+                    if let Some(input_handler) = vs.input_handler.as_mut() {
+                        if let Some(action) = key_to_action(&key, modifiers) {
+                            if input_handler.handle_action(action) {
+                                let handle = vs.handle.clone();
+                                if action.edits_text() {
+                                    if let Some(node) = vs.input_node {
+                                        if let Some(handle) = handle {
+                                            let _ = vs.viewport.change_event(node, &handle);
+                                        }
+                                    }
+                                }
+                                unsafe {
+                                    let _ = InvalidateRect(Some(hwnd), None, false);
+                                }
+                                return OK;
+                            }
+                        }
+                    }
+                }
+
+                let event = KeyboardEvent {
+                    key,
+                    modifiers,
+                    state: match msg {
+                        WM_KEYDOWN => KeyState::Down,
+                        WM_KEYUP => KeyState::Up,
+                        _ => unreachable!(),
+                    },
+                    repeat: msg == WM_KEYDOWN && (l_param.0 & 0x40000000) != 0,
+                    ..Default::default()
+                };
+
                 let handle = vs.handle.clone();
                 if let Some(handle) = handle {
                     if vs.viewport.keyboard_event(&event, &handle) {
@@ -339,7 +389,7 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w_param: WPARAM,
         }
         WM_CHAR => {
             use crate::keyboard_types::*;
-            
+
             let char = w_param.0 as u16;
 
             if char >= 0xD800 && char <= 0xDBFF {
@@ -350,7 +400,9 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w_param: WPARAM,
             let mut str = String::new();
             let surrogate = HIGH_SURROGATE.take();
 
-            if char < 0x21 || char == 0x7F { return OK; }
+            if char < 0x21 || char == 0x7F {
+                return OK;
+            }
 
             if surrogate.is_some() {
                 str = String::from_utf16(&[surrogate.unwrap(), char]).unwrap_or(str);
@@ -358,7 +410,9 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w_param: WPARAM,
                 str = String::from_utf16(&[char]).unwrap_or(str);
             };
 
-            if str == String::new() { return OK; }
+            if str == String::new() {
+                return OK;
+            }
 
             let mut modifiers = Modifiers::empty();
             unsafe {
@@ -374,15 +428,41 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w_param: WPARAM,
             }
 
             let event = KeyboardEvent {
-                key: Key::Character(str),
+                key: Key::Character(str.clone()),
                 modifiers,
                 state: KeyState::Down,
                 repeat: (l_param.0 & 0x40000000) != 0,
                 ..Default::default()
             };
+
             if let Some(mut ptr) = view_state {
                 let vs = unsafe { ptr.as_mut() };
                 let handle = vs.handle.clone();
+
+                if let Some(handler) = vs.input_handler.as_mut() {
+                    {
+                        let range = handler.composition_range().unwrap_or_else(|| handler.selection());
+
+                        handler.replace_range(range.clone(), &str);
+
+                        let end = range.start + str.len();
+
+                        handler.set_selection(end..end);
+                        handler.set_composition_range(None);
+                    }
+
+                    if let Some(handle) = handle {
+                        if let Some(node) = vs.input_node {
+                            if vs.viewport.change_event(node, &handle) {
+                                unsafe {
+                                    let _ = InvalidateRect(Some(hwnd), None, false);
+                                }
+                            }
+                        }
+                    }
+                    return OK;
+                }
+
                 if let Some(handle) = handle {
                     if vs.viewport.keyboard_event(&event, &handle) {
                         unsafe {
@@ -394,12 +474,15 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w_param: WPARAM,
             OK
         }
         WM_DESTROY => {
-            ALL_WINDOWS.with(|cell| {cell.set(cell.get() - 1);});
+            ALL_WINDOWS.with(|cell| {
+                cell.set(cell.get() - 1);
+            });
             if ALL_WINDOWS.get() == 0 {
-            unsafe {
-                // SAFETY: the window is getting destroyed here
-                PostQuitMessage(0);
-            }};
+                unsafe {
+                    // SAFETY: the window is getting destroyed here
+                    PostQuitMessage(0);
+                }
+            };
             return OK;
         }
         WM_ERASEBKGND => LRESULT(1),
@@ -407,5 +490,96 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w_param: WPARAM,
             // SAFETY: parameters are given as is => they are all valid
             DefWindowProcW(hwnd, msg, w_param, l_param)
         },
+    }
+}
+
+fn key_to_action(key: &crate::keyboard_types::Key, mods: crate::keyboard_types::Modifiers) -> Option<crate::ime::Action> {
+    use crate::keyboard_types::*;
+
+    let ctrl = mods.ctrl();
+    let shift = mods.shift();
+
+    match key {
+        Key::Named(NamedKey::Backspace) => Some(Action::Delete(Movement::Grapheme(HorizontalDirection::Left))),
+        Key::Named(NamedKey::Delete) => Some(Action::Delete(Movement::Grapheme(HorizontalDirection::Right))),
+        Key::Named(NamedKey::ArrowLeft) => {
+            let unit = if ctrl {
+                Movement::Word(HorizontalDirection::Left)
+            } else {
+                Movement::Grapheme(HorizontalDirection::Left)
+            };
+            if shift {
+                return Some(Action::MoveSelecting(unit));
+            } else {
+                return Some(Action::Move(unit));
+            }
+        }
+        Key::Named(NamedKey::ArrowRight) => {
+            let unit = if ctrl {
+                Movement::Word(HorizontalDirection::Right)
+            } else {
+                Movement::Grapheme(HorizontalDirection::Right)
+            };
+            if shift {
+                return Some(Action::MoveSelecting(unit));
+            } else {
+                return Some(Action::Move(unit));
+            }
+        }
+        Key::Named(NamedKey::Home) => {
+            let unit = if ctrl {
+                Movement::Document(HorizontalDirection::Left)
+            } else {
+                Movement::Line(HorizontalDirection::Left)
+            };
+            if shift {
+                return Some(Action::MoveSelecting(unit));
+            } else {
+                return Some(Action::Move(unit));
+            }
+        }
+        Key::Named(NamedKey::End) => {
+            let unit = if ctrl {
+                Movement::Document(HorizontalDirection::Right)
+            } else {
+                Movement::Line(HorizontalDirection::Right)
+            };
+            if shift {
+                return Some(Action::MoveSelecting(unit));
+            } else {
+                return Some(Action::Move(unit));
+            }
+        }
+        Key::Named(NamedKey::ArrowUp) => {
+            if shift {
+                return Some(Action::MoveSelecting(Movement::Vertical(VerticalDirection::Up)));
+            } else {
+                return Some(Action::Move(Movement::Vertical(VerticalDirection::Up)));
+            };
+        }
+        Key::Named(NamedKey::ArrowDown) => {
+            if shift {
+                return Some(Action::MoveSelecting(Movement::Vertical(VerticalDirection::Down)));
+            } else {
+                return Some(Action::Move(Movement::Vertical(VerticalDirection::Down)));
+            };
+        }
+        Key::Named(NamedKey::PageUp) => {
+            if shift {
+                return Some(Action::MoveSelecting(Movement::Vertical(VerticalDirection::PageUp)));
+            } else {
+                return Some(Action::Move(Movement::Vertical(VerticalDirection::PageUp)));
+            };
+        }
+        Key::Named(NamedKey::PageDown) => {
+            if shift {
+                return Some(Action::MoveSelecting(Movement::Vertical(VerticalDirection::PageDown)));
+            } else {
+                return Some(Action::Move(Movement::Vertical(VerticalDirection::PageDown)));
+            };
+        }
+        Key::Named(NamedKey::Enter) => Some(Action::InsertNewLine),
+        Key::Named(NamedKey::Escape) => Some(Action::Cancel),
+        _ => None,
     }
 }
