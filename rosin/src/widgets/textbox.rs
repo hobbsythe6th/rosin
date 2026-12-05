@@ -20,7 +20,6 @@ use crate::{
 };
 
 // TODO - blinks when composing
-//      - scroll offset remains when the text doesn't extend out of the box any more
 //      - selection-color
 
 struct TextInputHandler {
@@ -37,11 +36,13 @@ struct TextInputHandler {
 
 impl InputHandler for TextInputHandler {
     fn len(&self) -> usize {
-        self.editor.read().unwrap().raw_text().len()
+        self.editor.read().map_or(0, |editor| editor.raw_text().len())
     }
 
     fn slice<'a>(&'a self, range: Range<usize>) -> Cow<'a, str> {
-        let editor = self.editor.read().unwrap();
+        let Some(editor) = self.editor.read() else {
+            return Cow::Borrowed("");
+        };
         let raw = editor.raw_text();
         if range.end <= raw.len() && raw.is_char_boundary(range.start) && raw.is_char_boundary(range.end) {
             Cow::Owned(raw[range].to_string())
@@ -51,7 +52,7 @@ impl InputHandler for TextInputHandler {
     }
 
     fn selection(&self) -> Range<usize> {
-        self.editor.read().unwrap().raw_selection().text_range()
+        self.editor.read().map_or(0..0, |editor| editor.raw_selection().text_range())
     }
 
     fn set_selection(&mut self, range: Range<usize>) {
@@ -95,7 +96,7 @@ impl InputHandler for TextInputHandler {
     }
 
     fn bounding_box_for_range(&self, range: Range<usize>) -> Option<Rect> {
-        let mut editor = self.editor.write().unwrap();
+        let mut editor = self.editor.write()?;
         let mut font = global_font_ctx().write();
         let mut layout = global_text_layout_ctx().write();
         editor.refresh_layout(&mut font, &mut *layout);
@@ -158,7 +159,7 @@ impl InputHandler for TextInputHandler {
     }
 
     fn hit_test_point(&self, point: Point) -> Option<Cursor> {
-        let mut editor = self.editor.write().unwrap();
+        let mut editor = self.editor.write()?;
         let mut font = global_font_ctx().write();
         let mut layout = global_text_layout_ctx().write();
 
@@ -190,7 +191,9 @@ impl InputHandler for TextInputHandler {
             }
         }
 
-        let mut editor = self.editor.write().unwrap();
+        let Some(mut editor) = self.editor.write() else {
+            return false;
+        };
         let mut font = global_font_ctx().write();
         let mut layout = global_text_layout_ctx().write();
         let mut driver = editor.driver(&mut font, &mut *layout);
@@ -388,9 +391,10 @@ impl TextBox {
                     return;
                 }
 
-                let Some(pos) = ctx.local_pointer_pos() else {
+                let Some(pointer) = ctx.pointer() else {
                     return;
                 };
+                let pos = pointer.viewport_pos;
 
                 if let Some(mut editor) = editor_var.write() {
                     let mut font_ctx = global_font_ctx().write();
@@ -479,7 +483,7 @@ impl TextBox {
                     ctx.style.child_top.definite_size(ctx.style.font_size, bounds.height() as f32).into(),
                 );
 
-                origin_var.set(local_origin);
+                origin_var.set(ctx.rect.origin() + local_origin.to_vec2());
 
                 // Sync text on version change
                 let is_composing = composition_var.get().unwrap_or(None).is_some();
@@ -542,14 +546,9 @@ impl TextBox {
                 }
 
                 let layout_ref = driver.layout();
-
-                let total_width = layout_ref.width();
+                let total_width = layout_ref.full_width().max(target_x);
                 let max_scroll = (total_width - visible_width + padding).max(0.0);
-
-                if scroll_offset > max_scroll && target_x < max_scroll {
-                    scroll_offset = max_scroll;
-                }
-
+                scroll_offset = scroll_offset.min(max_scroll);
                 scroll_offset_var.set(scroll_offset);
 
                 // ---------- Render ----------
