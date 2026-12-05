@@ -45,7 +45,7 @@ impl<S: Sync + 'static> AppLauncher<S> {
         let instance = unsafe {
             // TODO: failure to create a window should **not** cause a crash
             // doing it this way so it's not ignored
-            windows::Win32::System::LibraryLoader::GetModuleHandleW(None)
+            GetModuleHandleW(None)
                 .unwrap_or_else(|err| panic!("Failed to get windows instance: \"{err}\""))
                 .into()
         };

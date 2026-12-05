@@ -1,4 +1,4 @@
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, time::Instant};
 
 use crate::{kurbo::Vec2, prelude::*};
 use rosin_core::{vello, viewport::Viewport, wgpu};
@@ -13,6 +13,7 @@ pub(crate) struct ViewportContainer<S: Sync + 'static> {
     vello_texture: Option<wgpu::Texture>,
     surface_format: Option<wgpu::TextureFormat>,
     needs_config: bool,
+    last_frame: Option<Instant>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -33,9 +34,9 @@ pub(crate) trait ViewportTrait {
     fn command_event(&mut self, node: Option<NodeId>, command: CommandId, handle: &WindowHandle) -> bool;
     fn keyboard_event(&mut self, keyboard_event: &KeyboardEvent, handle: &WindowHandle) -> bool;
     fn change_event(&mut self, node: NodeId, handle: &WindowHandle) -> bool;
+    fn anim_frame(&mut self, handle: &WindowHandle) -> bool;
     /*
     fn dispatch_and_redraw(&mut self);
-    fn anim_frame(&mut self);
     fn update_layer(&mut self);
     fn reload_assets(&mut self);
     fn close(&mut self) -> bool;
@@ -64,6 +65,7 @@ impl<S: Sync + 'static> ViewportContainer<S> {
             surface: None,
             surface_format: None,
             vello_texture: None,
+            last_frame: None,
         }
     }
 }
@@ -250,6 +252,20 @@ impl<S: Sync + 'static> ViewportTrait for ViewportContainer<S> {
 
     fn change_event(&mut self, node: NodeId, handle: &WindowHandle) -> bool {
         self.viewport.queue_change_event(node);
+
+        self.viewport.dispatch_event_queue(&mut self.app_state.borrow_mut(), handle);
+
+        return !self.viewport.is_idle();
+    }
+
+    fn anim_frame(&mut self, handle: &WindowHandle) -> bool {
+        let now = Instant::now();
+
+        if let Some(last) = self.last_frame {
+            let frame_time = now.duration_since(last);
+            self.viewport.queue_animation_events(frame_time);
+        }
+        self.last_frame = Some(now);
 
         self.viewport.dispatch_event_queue(&mut self.app_state.borrow_mut(), handle);
 

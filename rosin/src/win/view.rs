@@ -6,7 +6,7 @@ use windows::Win32::{
     Foundation::{HINSTANCE, HWND},
     System::Threading::GetCurrentThreadId,
     UI::WindowsAndMessaging::{
-        GWLP_USERDATA, GetDesktopWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, SW_NORMAL, ShowWindowAsync, WS_CAPTION,
+        GWLP_USERDATA, GetDesktopWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, SW_NORMAL, SetTimer, ShowWindowAsync, WS_CAPTION,
         WS_EX_OVERLAPPEDWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SIZEBOX, WS_SYSMENU,
     },
 };
@@ -421,6 +421,8 @@ impl RosinView {
             //  - view.hwnd is a valid handle
             //  - SW_NORMAL is a valid show window code
             ShowWindowAsync(view.hwnd, SW_NORMAL).ok()?;
+
+            let _ = SetTimer(Some(view.hwnd), super::proc_fn::FRAME_TIMER_ID.with(|id| *id), 16, None);
         }
 
         Ok(view)

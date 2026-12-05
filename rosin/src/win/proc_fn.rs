@@ -46,6 +46,7 @@ thread_local! {
     pub(crate) static NEXT_TIMERID: Cell<usize> = Cell::new(0);
     pub(crate) static ALL_WINDOWS: Cell<usize> = Cell::new(0);
     pub(crate) static HIGH_SURROGATE: Cell<Option<u16>> = Cell::new(None);
+    pub(crate) static FRAME_TIMER_ID: usize = 0xFFFF_0001;
 }
 
 /// The main procedrual fuction for handling messages in rosin on windows
@@ -298,6 +299,19 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w_param: WPARAM,
             }
         }
         WM_TIMER => unsafe {
+            if w_param.0 == FRAME_TIMER_ID.with(|id| *id) {
+                if let Some(mut ptr) = view_state {
+                    let vs = ptr.as_mut();
+                    let handle = vs.handle.clone();
+                    if let Some(handle) = handle {
+                        if vs.viewport.anim_frame(&handle) {
+                            let _ = InvalidateRect(Some(hwnd), None, false);
+                        }
+                    }
+                }
+                return OK;
+            }
+
             let _ = KillTimer(Some(hwnd), w_param.0);
             let node = TIMERS.with(|cell| cell.borrow_mut().remove(&w_param.0));
             if let Some(nodeid) = node {
@@ -481,6 +495,9 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w_param: WPARAM,
             OK
         }
         WM_DESTROY => {
+            // kill the tick timer
+            let _ = unsafe {KillTimer(Some(hwnd), FRAME_TIMER_ID.with(|id| *id))};
+
             ALL_WINDOWS.with(|cell| {
                 cell.set(cell.get() - 1);
             });
