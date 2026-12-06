@@ -517,7 +517,7 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w_param: WPARAM,
     }
 }
 
-fn key_to_action(key: &crate::keyboard_types::Key, mods: crate::keyboard_types::Modifiers) -> Option<crate::ime::Action> {
+fn key_to_action(key: &Key, mods: Modifiers) -> Option<Action> {
     let ctrl = mods.ctrl();
     let shift = mods.shift();
 

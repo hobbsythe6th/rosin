@@ -1,7 +1,7 @@
-use std::{cell::RefCell, rc::Rc, time::Instant};
+use std::{borrow::Cow, cell::RefCell, rc::Rc, time::Instant};
 
-use crate::{kurbo::Vec2, prelude::*};
-use rosin_core::{vello, viewport::Viewport, wgpu};
+use crate::{kurbo::Vec2, prelude::*, vello, wgpu::{self, CommandEncoderDescriptor, TextureViewDescriptor}};
+use rosin_core::{viewport::Viewport};
 use windows::Win32::Foundation::HWND;
 
 pub(crate) struct ViewportContainer<S: Sync + 'static> {
@@ -12,6 +12,8 @@ pub(crate) struct ViewportContainer<S: Sync + 'static> {
     surface: Option<wgpu::Surface<'static>>,
     vello_texture: Option<wgpu::Texture>,
     surface_format: Option<wgpu::TextureFormat>,
+    wgpufn: Option<fn(&S, &mut WgpuCtx<'_>)>,
+    wgpu_deps: Option<DependencyMap>,
     needs_config: bool,
     last_frame: Option<Instant>,
 }
@@ -65,6 +67,8 @@ impl<S: Sync + 'static> ViewportContainer<S> {
             surface: None,
             surface_format: None,
             vello_texture: None,
+            wgpufn: desc.wgpufn,
+            wgpu_deps: Some(DependencyMap::default()),
             last_frame: None,
         }
     }
@@ -166,6 +170,29 @@ impl<S: Sync + 'static> ViewportTrait for ViewportContainer<S> {
         let mut state = self.app_state.borrow_mut();
         let scene = self.viewport.frame(&state);
 
+        // Run WGPU Callback
+        if let Some(wgpufn) = self.wgpufn {
+            let target = texture.texture.create_view(&TextureViewDescriptor::default());
+            let mut encoder = self.gpu_ctx.device.create_command_encoder(&CommandEncoderDescriptor {
+                label: Some("Callback Encoder"),
+            });
+
+            let mut render_ctx = WgpuCtx {
+                device: &self.gpu_ctx.device,
+                queue: &self.gpu_ctx.queue,
+                target: &target,
+                target_format: texture.texture.format(),
+                encoder: &mut encoder,
+            };
+
+            let wgpu_deps = self.wgpu_deps.take().unwrap_or_default().cleared().read_scope(|| {
+                wgpufn(&state, &mut render_ctx);
+            });
+            self.wgpu_deps = Some(wgpu_deps);
+
+            self.gpu_ctx.queue.submit(Some(encoder.finish()));
+        }
+
         let Some(vello_texture) = self.vello_texture.as_ref() else { return };
         let vello_view = vello_texture.create_view(&Default::default());
 
@@ -190,10 +217,122 @@ impl<S: Sync + 'static> ViewportTrait for ViewportContainer<S> {
 
         let mut encoder = self.gpu_ctx.device.create_command_encoder(&wgpu::wgt::CommandEncoderDescriptor::default());
 
-        let mut blitter = self.gpu_ctx.compositor.blitter.borrow_mut();
-        let blitter = blitter.get_or_insert_with(|| wgpu::util::TextureBlitter::new(&self.gpu_ctx.device, self.surface_format.unwrap()));
+        if self.wgpufn.is_some() {
+            // Init custom compositor if needed
+            let mut compositor = self.gpu_ctx.compositor.custom.borrow_mut();
+            let compositor = compositor.get_or_insert_with(|| {
+                let shader = self.gpu_ctx.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("Rosin Compositor Shader"),
+                    source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(crate::gpu::COMPOSITE_SHADER)),
+                });
 
-        blitter.copy(&self.gpu_ctx.device, &mut encoder, &vello_view, &surface_view);
+                let layout = self.gpu_ctx.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: Some("Rosin Compositor Layout"),
+                    entries: &[
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 0,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Texture {
+                                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                                view_dimension: wgpu::TextureViewDimension::D2,
+                                multisampled: false,
+                            },
+                            count: None,
+                        },
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 1,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                            count: None,
+                        },
+                    ],
+                });
+
+                let pipeline_layout = self.gpu_ctx.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("Rosin Compositor Pipeline Layout"),
+                    bind_group_layouts: &[Some(&layout)],
+                    immediate_size: 0,
+                });
+
+                let pipeline = self.gpu_ctx.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("Rosin Compositor Pipeline"),
+                    layout: Some(&pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: &shader,
+                        entry_point: Some("vs_main"),
+                        compilation_options: Default::default(),
+                        buffers: &[],
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &shader,
+                        entry_point: Some("fs_main"),
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: self.surface_format.unwrap(), // surface format is ALWAYS some
+                            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    primitive: wgpu::PrimitiveState::default(),
+                    depth_stencil: None,
+                    multisample: wgpu::MultisampleState::default(),
+                    multiview_mask: None,
+                    cache: None,
+                });
+
+                let sampler = self.gpu_ctx.device.create_sampler(&wgpu::SamplerDescriptor {
+                    label: Some("Rosin Compositor Sampler"),
+                    address_mode_u: wgpu::AddressMode::ClampToEdge,
+                    address_mode_v: wgpu::AddressMode::ClampToEdge,
+                    mag_filter: wgpu::FilterMode::Linear,
+                    min_filter: wgpu::FilterMode::Linear,
+                    ..Default::default()
+                });
+
+                OverlayPipeline { pipeline, layout, sampler }
+            });
+
+            // Queue gpu commands
+            let bind_group = self.gpu_ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Compositor Bind Group"),
+                layout: &compositor.layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&vello_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&compositor.sampler),
+                    },
+                ],
+            });
+
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Rosin UI Composite Pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &surface_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&compositor.pipeline);
+            pass.set_bind_group(0, &bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        } else {
+            let mut blitter = self.gpu_ctx.compositor.blitter.borrow_mut();
+            let blitter = blitter.get_or_insert_with(|| wgpu::util::TextureBlitter::new(&self.gpu_ctx.device, self.surface_format.unwrap()));
+
+            blitter.copy(&self.gpu_ctx.device, &mut encoder, &vello_view, &surface_view);
+        }
 
         self.gpu_ctx.queue.submit(Some(encoder.finish()));
         self.gpu_ctx.queue.present(texture);
@@ -212,7 +351,7 @@ impl<S: Sync + 'static> ViewportTrait for ViewportContainer<S> {
 
         self.viewport.dispatch_event_queue(&mut self.app_state.borrow_mut(), handle);
 
-        return !self.viewport.is_idle();
+        return !self.viewport.is_idle() || self.wgpu_deps.as_ref().is_some_and(|d| d.any_changed());
     }
 
     fn timer_event(&mut self, node: NodeId, handle: &WindowHandle) -> bool {
@@ -220,7 +359,7 @@ impl<S: Sync + 'static> ViewportTrait for ViewportContainer<S> {
 
         self.viewport.dispatch_event_queue(&mut self.app_state.borrow_mut(), handle);
 
-        return !self.viewport.is_idle();
+        return !self.viewport.is_idle() || self.wgpu_deps.as_ref().is_some_and(|d| d.any_changed());
     }
 
     fn command_event(&mut self, node: Option<NodeId>, command: CommandId, handle: &WindowHandle) -> bool {
@@ -228,7 +367,7 @@ impl<S: Sync + 'static> ViewportTrait for ViewportContainer<S> {
 
         self.viewport.dispatch_event_queue(&mut self.app_state.borrow_mut(), handle);
 
-        return !self.viewport.is_idle();
+        return !self.viewport.is_idle() || self.wgpu_deps.as_ref().is_some_and(|d| d.any_changed());
     }
 
     fn create_window(&mut self, desc: Box<dyn std::any::Any + Send + Sync>) {
@@ -239,7 +378,7 @@ impl<S: Sync + 'static> ViewportTrait for ViewportContainer<S> {
 
         let translation_map = self.viewport.get_translation_map();
 
-        crate::win::app::AppLauncher::<S>::open_window(&desc, &translation_map, self.app_state.clone(), self.gpu_ctx.clone(), self.vello_renderer.clone());
+        super::app::AppLauncher::<S>::open_window(&desc, &translation_map, self.app_state.clone(), self.gpu_ctx.clone(), self.vello_renderer.clone());
     }
 
     fn keyboard_event(&mut self, keyboard_event: &KeyboardEvent, handle: &WindowHandle) -> bool {
@@ -247,7 +386,7 @@ impl<S: Sync + 'static> ViewportTrait for ViewportContainer<S> {
 
         self.viewport.dispatch_event_queue(&mut self.app_state.borrow_mut(), handle);
 
-        return !self.viewport.is_idle();
+        return !self.viewport.is_idle() || self.wgpu_deps.as_ref().is_some_and(|d| d.any_changed());
     }
 
     fn change_event(&mut self, node: NodeId, handle: &WindowHandle) -> bool {
@@ -255,7 +394,7 @@ impl<S: Sync + 'static> ViewportTrait for ViewportContainer<S> {
 
         self.viewport.dispatch_event_queue(&mut self.app_state.borrow_mut(), handle);
 
-        return !self.viewport.is_idle();
+        return !self.viewport.is_idle() || self.wgpu_deps.as_ref().is_some_and(|d| d.any_changed());
     }
 
     fn anim_frame(&mut self, handle: &WindowHandle) -> bool {
@@ -269,7 +408,7 @@ impl<S: Sync + 'static> ViewportTrait for ViewportContainer<S> {
 
         self.viewport.dispatch_event_queue(&mut self.app_state.borrow_mut(), handle);
 
-        return !self.viewport.is_idle();
+        return !self.viewport.is_idle() || self.wgpu_deps.as_ref().is_some_and(|d| d.any_changed());
     }
 }
 
