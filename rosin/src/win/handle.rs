@@ -82,12 +82,10 @@ impl WindowHandle {
 
     pub fn get_logical_size(&self) -> Size {
         let phys = self.get_physical_size();
-        self.view.block_on_thread(
-            move |view| {
-                let scale = unsafe {GetDpiForWindow(view.hwnd())} as f64 / 96.0;
-                Size::new(phys.width / scale, phys.height / scale)
-            },
-        )
+        self.view.block_on_thread(move |view| {
+            let scale = unsafe { GetDpiForWindow(view.hwnd()) } as f64 / 96.0;
+            Size::new(phys.width / scale, phys.height / scale)
+        })
     }
 
     pub fn get_physical_size(&self) -> Size {
