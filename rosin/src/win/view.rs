@@ -3,11 +3,14 @@ use std::{any::Any, cell::RefCell, collections::VecDeque, rc::Rc, sync::Mutex};
 use rosin_core::vello;
 
 use windows::Win32::{
-    Foundation::{HINSTANCE, HWND},
+    Foundation::{HINSTANCE, HWND, RECT},
     System::Threading::GetCurrentThreadId,
-    UI::WindowsAndMessaging::{
-        GWLP_USERDATA, GetDesktopWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, SW_NORMAL, SetTimer, ShowWindowAsync, WS_CAPTION,
-        WS_EX_OVERLAPPEDWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SIZEBOX, WS_SYSMENU,
+    UI::{
+        HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem},
+        WindowsAndMessaging::{
+            GWLP_USERDATA, GetDesktopWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, SW_NORMAL, SetTimer, ShowWindowAsync, WS_CAPTION,
+            WS_EX_OVERLAPPEDWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SIZEBOX, WS_SYSMENU,
+        },
     },
 };
 use windows::core::Error;
@@ -388,6 +391,17 @@ impl RosinView {
 
             window_style
         };
+
+        let scale = unsafe { GetDpiForSystem() } as f64 / 96.0;
+        let mut client_rect = RECT {
+            left: 0,
+            right: (desc.size.width * scale) as i32,
+            bottom: (desc.size.height * scale) as i32,
+            top: 0,
+        };
+        let _ = unsafe { AdjustWindowRectExForDpi(&mut client_rect, window_style, false, WS_EX_OVERLAPPEDWINDOW, GetDpiForSystem()) };
+        let width = client_rect.right - client_rect.left;
+        let height = client_rect.bottom - client_rect.top;
 
         // I tried looking for another safe
         // or at least safer api for creating a window,

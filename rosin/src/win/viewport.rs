@@ -1,8 +1,13 @@
 use std::{borrow::Cow, cell::RefCell, rc::Rc, time::Instant};
 
-use crate::{kurbo::Vec2, prelude::*, vello, wgpu::{self, CommandEncoderDescriptor, TextureViewDescriptor}};
-use rosin_core::{viewport::Viewport};
-use windows::Win32::Foundation::HWND;
+use crate::{
+    kurbo::Vec2,
+    prelude::*,
+    vello,
+    wgpu::{self, CommandEncoderDescriptor, TextureViewDescriptor},
+};
+use rosin_core::viewport::Viewport;
+use windows::Win32::{Foundation::HWND, UI::HiDpi::GetDpiForWindow};
 
 pub(crate) struct ViewportContainer<S: Sync + 'static> {
     viewport: Viewport<S, WindowHandle>,
@@ -96,8 +101,18 @@ impl<S: Sync + 'static> ViewportTrait for ViewportContainer<S> {
             }
         };
 
-        if crate::kurbo::Size::new(size.0 as f64, size.1 as f64) != self.viewport.get_size() {
-            self.viewport.set_size(crate::kurbo::Size::new(size.0 as f64, size.1 as f64));
+        let scale = unsafe { GetDpiForWindow(hwnd) } as f64 / 96.0;
+        let scale = crate::kurbo::Vec2::new(scale, scale);
+
+        if scale != self.viewport.get_scale() {
+            self.viewport.set_scale(scale);
+            self.needs_config = true;
+        }
+
+        let scale_independent = crate::kurbo::Size::new(size.0 as f64 / scale.x, size.1 as f64 / scale.y);
+
+        if scale_independent != self.viewport.get_size() {
+            self.viewport.set_size(scale_independent);
             self.needs_config = true;
         }
 

@@ -13,18 +13,20 @@ use crate::{
     pointer::{PointerButton, PointerButtons, PointerEvent},
 };
 use windows::Win32::{
-    Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+    Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
     Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT, ScreenToClient},
     UI::{
         Controls::WM_MOUSELEAVE,
+        HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow},
         Input::KeyboardAndMouse::{
             GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_A, VK_BACK, VK_C, VK_CONTROL, VK_DELETE,
             VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP, VK_V, VK_X,
         },
         WindowsAndMessaging::{
-            CREATESTRUCTW, DefWindowProcW, GWLP_USERDATA, HCURSOR, HTCLIENT, KillTimer, MINMAXINFO, PostQuitMessage, SetCursor, SetWindowLongPtrW, WM_APP,
-            WM_CHAR, WM_DESTROY, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
-            WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_TIMER,
+            CREATESTRUCTW, DefWindowProcW, GWL_EXSTYLE, GWL_STYLE, GWLP_USERDATA, GetWindowLongPtrW, HCURSOR, HTCLIENT, KillTimer, MINMAXINFO, PostQuitMessage,
+            SWP_NOACTIVATE, SWP_NOZORDER, SetCursor, SetWindowLongPtrW, SetWindowPos, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CHAR, WM_DESTROY,
+            WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE,
+            WM_MOUSEWHEEL, WM_NCCREATE, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_TIMER,
         },
     },
 };
@@ -158,6 +160,7 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w_param: WPARAM,
         WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP => {
             let x = (l_param.0 & 0xFFFF) as i16;
             let y = ((l_param.0 >> 16) & 0xFFFF) as i16;
+            let scale = unsafe { GetDpiForWindow(hwnd) } as f64 / 96.0;
 
             let (kind, button, count) = match msg {
                 WM_LBUTTONDOWN => (super::viewport::PointerKind::Down, PointerButton::Primary, 1),
@@ -192,7 +195,7 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w_param: WPARAM,
             }
 
             let event = PointerEvent {
-                viewport_pos: Point::new(x as f64, y as f64),
+                viewport_pos: Point::new(x as f64 / scale, y as f64 / scale),
                 button,
                 count: count as u8,
                 buttons: PointerButtons::from(((w_param.0 & 0x3) | ((w_param.0 & 0x10) >> 2)) as u8),
@@ -231,12 +234,14 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w_param: WPARAM,
             let x = (l_param.0 & 0xFFFF) as i16 as i32;
             let y = ((l_param.0 >> 16) & 0xFFFF) as i16 as i32;
             let mut point = windows::Win32::Foundation::POINT { x, y };
+            let scale = unsafe { GetDpiForWindow(hwnd) } as f64 / 96.0;
+
             unsafe {
                 let _ = ScreenToClient(hwnd, &mut point);
             }
             let delta = (w_param.0 >> 16) as i16;
             let event = PointerEvent {
-                viewport_pos: Point::new(point.x as f64, point.y as f64),
+                viewport_pos: Point::new(point.x as f64 / scale, point.y as f64 / scale),
                 wheel_delta: Vec2::new(0.0, -(delta as f64 / 120.0) * 32.0),
                 ..Default::default()
             };
@@ -251,6 +256,12 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w_param: WPARAM,
                     }
                 }
             }
+            OK
+        }
+        WM_DPICHANGED => {
+            let rect = unsafe { &*(l_param.0 as *const RECT) };
+            let _ = unsafe { SetWindowPos(hwnd, None, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, SWP_NOZORDER | SWP_NOACTIVATE) };
+            let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
             OK
         }
         WM_GETMINMAXINFO => {
@@ -277,11 +288,55 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w_param: WPARAM,
                 min_y = minmaxinfo.ptMinTrackSize.y,
                 min_x = minmaxinfo.ptMinTrackSize.x,
             );*/
+            let dpi = unsafe { GetDpiForWindow(hwnd) };
+            let scale = dpi as f64 / 96.0;
 
-            minmaxinfo.ptMaxTrackSize.x = view_state.size_bounds.max.x;
-            minmaxinfo.ptMaxTrackSize.y = view_state.size_bounds.max.y;
-            minmaxinfo.ptMinTrackSize.y = view_state.size_bounds.min.y;
-            minmaxinfo.ptMinTrackSize.x = view_state.size_bounds.min.x;
+            let mut min_rect = RECT {
+                left: 0,
+                right: (view_state.size_bounds.min.x as f64 * scale) as i32,
+                bottom: (view_state.size_bounds.min.y as f64 * scale) as i32,
+                top: 0,
+            };
+            let mut max_rect = RECT {
+                left: 0,
+                right: if view_state.size_bounds.max.x != i32::MAX {
+                    (view_state.size_bounds.max.x as f64 * scale) as i32
+                } else {
+                    i32::MAX
+                },
+                bottom: if view_state.size_bounds.max.y != i32::MAX {
+                    (view_state.size_bounds.max.y as f64 * scale) as i32
+                } else {
+                    i32::MAX
+                },
+                top: 0,
+            };
+
+            let window_style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
+            let window_style = WINDOW_STYLE(window_style);
+            let window_style_ex = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+            let window_style_ex = WINDOW_EX_STYLE(window_style_ex);
+
+            let _ = unsafe { AdjustWindowRectExForDpi(&mut max_rect, window_style, false, window_style_ex, dpi as u32) };
+            let _ = unsafe { AdjustWindowRectExForDpi(&mut min_rect, window_style, false, window_style_ex, dpi as u32) };
+
+            let max_width = if view_state.size_bounds.max.x != i32::MAX {
+                max_rect.right - max_rect.left
+            } else {
+                i32::MAX
+            };
+            let max_height = if view_state.size_bounds.max.y != i32::MAX {
+                max_rect.bottom - max_rect.top
+            } else {
+                i32::MAX
+            };
+            let min_width = min_rect.right - min_rect.left;
+            let min_height = min_rect.bottom - min_rect.top;
+
+            minmaxinfo.ptMaxTrackSize.x = max_width;
+            minmaxinfo.ptMaxTrackSize.y = max_height;
+            minmaxinfo.ptMinTrackSize.y = min_height;
+            minmaxinfo.ptMinTrackSize.x = min_width;
 
             OK
         }
@@ -496,7 +551,7 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w_param: WPARAM,
         }
         WM_DESTROY => {
             // kill the tick timer
-            let _ = unsafe {KillTimer(Some(hwnd), FRAME_TIMER_ID.with(|id| *id))};
+            let _ = unsafe { KillTimer(Some(hwnd), FRAME_TIMER_ID.with(|id| *id)) };
 
             ALL_WINDOWS.with(|cell| {
                 cell.set(cell.get() - 1);

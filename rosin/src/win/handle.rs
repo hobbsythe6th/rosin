@@ -2,7 +2,7 @@ use std::{any::Any, num::NonZeroIsize, path::*, sync::Arc, time::Duration};
 
 use raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawWindowHandle, Win32WindowHandle, WindowHandle as RWHWindowHandle};
 use windows::Win32::{
-    Foundation::{GlobalFree, HGLOBAL, LPARAM, RECT, WPARAM},
+    Foundation::{GlobalFree, HGLOBAL, LPARAM, WPARAM},
     System::{
         Com::*,
         DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData},
@@ -81,45 +81,19 @@ impl WindowHandle {
     }
 
     pub fn get_logical_size(&self) -> Size {
+        let phys = self.get_physical_size();
         self.view.block_on_thread(
-            // uses the formula `DIPs = pixels / (DPI / USER_DEFAULT_SCREEN_DPI)` but refactored a bit
-            |view| {
-                let mut rect: RECT = Default::default();
-
-                let desktop_dpi = unsafe { GetDpiForWindow(GetDesktopWindow()) as f64 };
-
-                let view_dpi = unsafe { GetDpiForWindow(view.hwnd()) as f64 };
-
-                let scale_factor = desktop_dpi / view_dpi;
-
-                unsafe {
-                    // SAFETY:
-                    //  - view.hwnd() is a valid window handle
-                    //  - &raw mut is a poitner to a valid RECT position in memory
-                    if let Err(err) = GetWindowRect(view.hwnd(), &raw mut rect) {
-                        eprintln!("`get_logical_size` {err}: {err:#?}");
-                    }
-                }
-
-                Size::new((rect.right - rect.left) as f64 * scale_factor, (rect.bottom - rect.top) as f64 * scale_factor)
+            move |view| {
+                let scale = unsafe {GetDpiForWindow(view.hwnd())} as f64 / 96.0;
+                Size::new(phys.width / scale, phys.height / scale)
             },
         )
     }
 
     pub fn get_physical_size(&self) -> Size {
         self.view.block_on_thread(|view| {
-            let mut rect: RECT = Default::default();
-
-            unsafe {
-                // SAFETY:
-                //  - view.hwnd() is a valid window handle
-                //  - &raw mut is a poitner to a valid RECT position in memory
-                if let Err(err) = GetWindowRect(view.hwnd(), &raw mut rect) {
-                    eprintln!("`get_logical_size` {err}: {err:#?}");
-                }
-            }
-
-            Size::new((rect.right - rect.left) as f64, (rect.bottom - rect.top) as f64)
+            let sz = super::viewport::get_client_size(view.hwnd());
+            Size::new(sz.0 as f64, sz.1 as f64)
         })
     }
 

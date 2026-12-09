@@ -3,7 +3,10 @@ use std::{cell::RefCell, rc::Rc, sync::OnceLock};
 use pollster::FutureExt;
 use windows::Win32::{
     System::LibraryLoader::GetModuleHandleW,
-    UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, MSG, TranslateMessage},
+    UI::{
+        HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
+        WindowsAndMessaging::{DispatchMessageW, GetMessageW, MSG, TranslateMessage},
+    },
 };
 
 use crate::{platform::view::RosinView, prelude::*, vello, wgpu};
@@ -40,6 +43,10 @@ impl<S: Sync + 'static> AppLauncher<S> {
     pub fn run(mut self, state: S, translation_map: TranslationMap) -> Result<(), LaunchError> {
         if APP_STARTED.set(()).is_err() {
             return Err(LaunchError::AlreadyStarted);
+        }
+
+        unsafe {
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         }
 
         let instance = unsafe {
