@@ -42,16 +42,16 @@ pub(crate) trait ViewportTrait {
     fn keyboard_event(&mut self, keyboard_event: &KeyboardEvent, handle: &WindowHandle) -> bool;
     fn change_event(&mut self, node: NodeId, handle: &WindowHandle) -> bool;
     fn anim_frame(&mut self, handle: &WindowHandle) -> bool;
+    fn file_dialog_event(&mut self, node: NodeId, response: FileDialogResponse, handle: &WindowHandle) -> bool;
     /*
     fn dispatch_and_redraw(&mut self);
     fn update_layer(&mut self);
     fn reload_assets(&mut self);
     fn close(&mut self) -> bool;
-    fn window_event(&mut self, kind: WindowEvent);
-    fn file_dialog_event(&mut self, node: NodeId, response: FileDialogResponse);
+    fn window_event(&mut self, kind: WindowEvent, handle: &WindowHandle) -> bool;
     fn translation_map(&self) -> TranslationMap;
     fn build_accesskit_update(&mut self) -> Result<TreeUpdate, AccessKitUpdateError>;
-    fn accessibility_action_event(&mut self, request: ActionRequest);
+    fn accessibility_action_event(&mut self, request: ActionRequest, handle: &WindowHandle) -> bool;
      */
 }
 
@@ -406,6 +406,14 @@ impl<S: Sync + 'static> ViewportTrait for ViewportContainer<S> {
 
     fn change_event(&mut self, node: NodeId, handle: &WindowHandle) -> bool {
         self.viewport.queue_change_event(node);
+
+        self.viewport.dispatch_event_queue(&mut self.app_state.borrow_mut(), handle);
+
+        return !self.viewport.is_idle() || self.wgpu_deps.as_ref().is_some_and(|d| d.any_changed());
+    }
+
+    fn file_dialog_event(&mut self, node: NodeId, response: FileDialogResponse, handle: &WindowHandle) -> bool {
+        self.viewport.queue_file_dialog_event(node, response);
 
         self.viewport.dispatch_event_queue(&mut self.app_state.borrow_mut(), handle);
 

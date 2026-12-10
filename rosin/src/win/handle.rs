@@ -2,7 +2,7 @@ use std::{any::Any, num::NonZeroIsize, path::*, sync::Arc, time::Duration};
 
 use raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawWindowHandle, Win32WindowHandle, WindowHandle as RWHWindowHandle};
 use windows::Win32::{
-    Foundation::{GlobalFree, HGLOBAL, LPARAM, WPARAM},
+    Foundation::{GlobalFree, HGLOBAL, HWND, LPARAM, WPARAM},
     System::{
         Com::*,
         DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData},
@@ -10,7 +10,11 @@ use windows::Win32::{
         Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
         Ole::CF_UNICODETEXT,
     },
-    UI::{HiDpi::GetDpiForWindow, Shell::Common::COMDLG_FILTERSPEC, Shell::*, WindowsAndMessaging::*},
+    UI::{
+        HiDpi::GetDpiForWindow,
+        Shell::{Common::COMDLG_FILTERSPEC, *},
+        WindowsAndMessaging::*,
+    },
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -476,10 +480,12 @@ impl WindowHandle {
         // https://microsoft.github.io/windows-docs-rs/doc/windows/Win32/Networking/WinHttp/struct.IWinHttpRequest.html
     }
 
-    pub fn open_file_dialog(&self, _node: Option<NodeId>, options: FileDialogOptions) {
+    pub fn open_file_dialog(&self, node: Option<NodeId>, options: FileDialogOptions) {
         let options = options.clone();
 
-        self.view.queue_on_thread(move |view| unsafe {
+        let raw = self.view.try_on_thread(|view| view.hwnd().0 as isize).unwrap();
+        let job: Box<dyn FnOnce() + Send> = Box::new(move || unsafe {
+            let hwnd = HWND(raw as *mut _);
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
 
             let dialog: IFileOpenDialog =
@@ -551,15 +557,23 @@ impl WindowHandle {
                     let _ = dialog.SetFileTypeIndex(1);
                 }
 
-                if dialog.Show(Some(view.hwnd())).is_err() {
+                if dialog.Show(Some(hwnd)).is_err() {
                     CoUninitialize();
+                    if let Some(node) = node {
+                        let payload = Box::new((node, FileDialogResponse::Cancelled));
+                        let ptr = Box::into_raw(payload) as isize;
+                        let res = PostMessageW(Some(hwnd), super::proc_fn::WM_ROSIN_FILE_DIALOG, WPARAM(0), LPARAM(ptr));
+                        if res.is_err() {
+                            drop(Box::from_raw(ptr as *mut (NodeId, FileDialogResponse)));
+                        }
+                    }
                     return;
                 }
 
                 let items = dialog.GetResults().expect("failed-get-results--rosin/src/win/handle.rs--open_file_dialog()");
                 let count = items.GetCount().expect("failed-get-count--rosin/src/win/handle.rs--open_file_dialog()");
 
-                let mut paths: Vec<String> = Vec::new();
+                let mut paths: Vec<PathBuf> = Vec::new();
 
                 for i in 0..count {
                     let item = items.GetItemAt(i).expect("failed-get-item-at--rosin/src/win/handle.rs--open_file_dialog()");
@@ -569,20 +583,47 @@ impl WindowHandle {
                         .expect("failed-get-displayname--rosin/src/win/handle.rs--open_file_dialog()");
 
                     let path = name.to_string().expect("failed-get-path--rosin/src/win/handle.rs--open_file_dialog()");
-                    paths.push(path);
+                    CoTaskMemFree(Some(name.0 as _));
+
+                    paths.push(PathBuf::from(path));
                 }
-                println!("paths: {:?}", paths);
+
+                if let Some(node) = node {
+                    let payload = Box::new((node, FileDialogResponse::Opened(paths)));
+                    let ptr = Box::into_raw(payload) as isize;
+                    let res = PostMessageW(Some(hwnd), super::proc_fn::WM_ROSIN_FILE_DIALOG, WPARAM(0), LPARAM(ptr));
+                    if res.is_err() {
+                        drop(Box::from_raw(ptr as *mut (NodeId, FileDialogResponse)));
+                    }
+                }
             }
 
             CoUninitialize();
         });
+
+        let payload = Box::new(job);
+        let ptr = Box::into_raw(payload) as isize;
+        unsafe {
+            self.view.try_on_trust(move |view| {
+                let res = PostMessageW(
+                    Some(view.hwnd()),
+                    crate::win::proc_fn::WM_ROSIN_QUEUE_FN,
+                    windows::Win32::Foundation::WPARAM(0),
+                    windows::Win32::Foundation::LPARAM(ptr),
+                );
+                if res.is_err() {
+                    drop(Box::from_raw(ptr as *mut Box<dyn FnOnce() + Send>));
+                }
+            });
+        }
     }
 
-    //TODO: use the _node
-    pub fn save_file_dialog(&self, _node: Option<NodeId>, options: FileDialogOptions) {
+    pub fn save_file_dialog(&self, node: Option<NodeId>, options: FileDialogOptions) {
         let options = options.clone();
 
-        self.view.queue_on_thread(move |view| unsafe {
+        let raw = self.view.try_on_thread(|view| view.hwnd().0 as isize).unwrap();
+        let job: Box<dyn FnOnce() + Send> = Box::new(move || unsafe {
+            let hwnd = HWND(raw as *mut _);
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
 
             let dialog: IFileSaveDialog =
@@ -656,8 +697,16 @@ impl WindowHandle {
                     let _ = dialog.SetFileTypeIndex(1);
                 }
 
-                if dialog.Show(Some(view.hwnd())).is_err() {
+                if dialog.Show(Some(hwnd)).is_err() {
                     CoUninitialize();
+                    if let Some(node) = node {
+                        let payload = Box::new((node, FileDialogResponse::Cancelled));
+                        let ptr = Box::into_raw(payload) as isize;
+                        let res = PostMessageW(Some(hwnd), super::proc_fn::WM_ROSIN_FILE_DIALOG, WPARAM(0), LPARAM(ptr));
+                        if res.is_err() {
+                            drop(Box::from_raw(ptr as *mut (NodeId, FileDialogResponse)));
+                        }
+                    }
                     return;
                 }
 
@@ -666,13 +715,37 @@ impl WindowHandle {
                 let name = item
                     .GetDisplayName(SIGDN_FILESYSPATH)
                     .expect("failed-get-display-name--rosin/src/win/handle.rs--save_file_dialog()");
-                let path = name.to_string().expect("failed-name-to-string--rosin/src/win/handle.rs--save_file_dialog()");
+                let path = PathBuf::from(name.to_string().expect("failed-name-to-string--rosin/src/win/handle.rs--save_file_dialog()"));
                 CoTaskMemFree(Some(name.0 as _)); // cleanup
-                println!("saved to: {path}");
+
+                if let Some(node) = node {
+                    let payload = Box::new((node, FileDialogResponse::Saved(path)));
+                    let ptr = Box::into_raw(payload) as isize;
+                    let res = PostMessageW(Some(hwnd), super::proc_fn::WM_ROSIN_FILE_DIALOG, WPARAM(0), LPARAM(ptr));
+                    if res.is_err() {
+                        drop(Box::from_raw(ptr as *mut (NodeId, FileDialogResponse)));
+                    }
+                }
             }
 
             CoUninitialize();
         });
+
+        let payload = Box::new(job);
+        let ptr = Box::into_raw(payload) as isize;
+        unsafe {
+            self.view.try_on_trust(move |view| {
+                let res = PostMessageW(
+                    Some(view.hwnd()),
+                    crate::win::proc_fn::WM_ROSIN_QUEUE_FN,
+                    windows::Win32::Foundation::WPARAM(0),
+                    windows::Win32::Foundation::LPARAM(ptr),
+                );
+                if res.is_err() {
+                    drop(Box::from_raw(ptr as *mut Box<dyn FnOnce() + Send>));
+                }
+            });
+        }
     }
 
     pub fn send_command(&self, node: Option<NodeId>, command: CommandId) {

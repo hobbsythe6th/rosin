@@ -5,6 +5,7 @@ use std::{
 };
 
 use crate::{
+    events::FileDialogResponse,
     ime::{Action, HorizontalDirection, InputHandler, Movement, SelectionUnit, VerticalDirection},
     keyboard_types::*,
     kurbo::{Point, Vec2},
@@ -41,6 +42,7 @@ pub(crate) const WM_ROSIN_COMMAND: u32 = WM_APP + 1;
 pub(crate) const WM_ROSIN_CREATE_WINDOW: u32 = WM_APP + 2;
 pub(crate) const WM_ROSIN_SET_INPUT: u32 = WM_APP + 3;
 pub(crate) const WM_ROSIN_QUEUE_FN: u32 = WM_APP + 4;
+pub(crate) const WM_ROSIN_FILE_DIALOG: u32 = WM_APP + 5;
 
 thread_local! {
     pub(crate) static CURSOR: Cell<Option<HCURSOR>> = Cell::new(None);
@@ -149,6 +151,20 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w_param: WPARAM,
             if let Some(mut ptr) = view_state {
                 let vs = unsafe { ptr.as_mut() };
                 vs.viewport.create_window(desc);
+            }
+            OK
+        }
+        WM_ROSIN_FILE_DIALOG => {
+            let payload = unsafe { Box::from_raw(l_param.0 as *mut (NodeId, FileDialogResponse)) };
+            let (node, response) = *payload;
+
+            if let Some(mut ptr) = view_state {
+                let vs = unsafe { ptr.as_mut() };
+                if let Some(handle) = vs.handle.clone() {
+                    if vs.viewport.file_dialog_event(node, response, &handle) {
+                        let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+                    }
+                }
             }
             OK
         }
